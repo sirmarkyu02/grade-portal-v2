@@ -1,10 +1,9 @@
 import React, { useState, useEffect, useRef } from 'react';
-import { Routes, Route, useNavigate, useLocation } from 'react-router-dom';
+import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
 import { 
-  LayoutDashboard, BookOpen, Calendar, User, Settings, Bell, Camera, 
-  ChevronRight, Award, Activity, GraduationCap, Info, TrendingUp, 
-  CheckCircle2, AlertTriangle, Clock, MapPin, CalendarDays, ExternalLink,
-  HelpCircle, Sparkles, ShieldCheck
+  LayoutDashboard, BookOpen, Calendar, User, Settings, Camera, 
+  Award, Activity, GraduationCap, Info, 
+  Clock, MapPin, CalendarDays
 } from 'lucide-react';
 import { AppLayout, PageHeader, GradePill, StatusBadge, EmptyState, LoadingSpinner, Modal } from '../../components/Layout';
 import { useAuth } from '../../App';
@@ -44,6 +43,16 @@ function formatGradeNum(val, suffix = '') {
   const num = Number(val);
   if (isNaN(num)) return String(val);
   return `${num.toFixed(2)}${suffix}`;
+}
+
+function getLatestNumericGrade(gs, minVal, maxVal) {
+  if (!gs) return null;
+  for (const candidate of [gs.finalGrade, gs.term4, gs.term3, gs.term2, gs.term1]) {
+    if (candidate === null || candidate === undefined || candidate === '' || candidate === '-') continue;
+    const num = Number(candidate);
+    if (!isNaN(num) && num >= minVal && num <= maxVal) return num;
+  }
+  return null;
 }
 
 function getAcademicStanding(gwa) {
@@ -184,13 +193,9 @@ function GradingScaleModal({ open, onClose }) {
 
 function SHSAttendanceView({ attendance }) {
   if (!attendance) return <div className="empty-state"><p className="empty-desc">No attendance data available.</p></div>;
-  const { summary, records } = attendance;
+  const { summary } = attendance;
   const termKeys = ['term1', 'term2', 'term3'];
   const termLabels = ['Term 1', 'Term 2', 'Term 3'];
-  const attDot = (type) => {
-    const map = { P: 'att-present', A: 'att-absent', L: 'att-late', E: 'att-excused' };
-    return map[type] || 'att-present';
-  };
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       <div className="grid-3">
@@ -223,16 +228,11 @@ function SHSAttendanceView({ attendance }) {
 function SHSSubjectGrades({ subject }) {
   const termNames = Object.keys(subject.terms || {});
   const [activeTab, setActiveTab] = useState(termNames.length > 0 ? termNames[0] : 'Term 1');
-
-  useEffect(() => {
-    if (termNames.length > 0 && !termNames.includes(activeTab)) {
-      setActiveTab(termNames[0]);
-    }
-  }, [termNames, activeTab]);
+  const effectiveTab = termNames.includes(activeTab) ? activeTab : (termNames[0] || '');
 
   if (termNames.length === 0) return <div className="empty-state"><p className="empty-desc">No grade data available for this subject yet.</p></div>;
 
-  const term = subject.terms[activeTab];
+  const term = subject.terms[effectiveTab];
   if (!term) return null;
 
   const formatShortDate = (dateStr) => {
@@ -250,6 +250,7 @@ function SHSSubjectGrades({ subject }) {
     
     const hasWeights = items.some(i => typeof i.weight === 'number');
     const total = items.reduce((s, i) => s + (i.hps || 0), 0);
+    const hasAnyScored = items.some(i => i.score !== null && i.score !== undefined && i.score !== '');
     const scored = items.reduce((s, i) => s + (i.score !== null && i.score !== undefined && i.score !== '' ? Number(i.score) : 0), 0);
 
     let finalPct = 0;
@@ -280,7 +281,8 @@ function SHSSubjectGrades({ subject }) {
             </thead>
             <tbody>
               {items.map((item, i) => {
-                const pct = item.hps > 0 && item.score !== null && item.score !== '' ? Math.round((Number(item.score) / item.hps) * 100) : null;
+                const hasScore = item.score !== null && item.score !== undefined && item.score !== '';
+                const pct = item.hps > 0 && hasScore ? Math.round((Number(item.score) / item.hps) * 100) : null;
                 return (
                   <tr key={i}>
                     <td style={{ fontWeight: 500 }}>{item.label}</td>
@@ -288,7 +290,7 @@ function SHSSubjectGrades({ subject }) {
                       <span className="date-desktop">{item.date || '—'}</span>
                       <span className="date-mobile">{formatShortDate(item.date)}</span>
                     </td>
-                    <td><span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{item.score ?? '—'}</span></td>
+                    <td><span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{hasScore ? item.score : '—'}</span></td>
                     <td style={{ color: 'var(--text-muted)' }}>{item.hps}</td>
                     {hasWeights && <td style={{ color: 'var(--text-muted)' }}>{typeof item.weight === 'number' ? `${Math.round(item.weight * 100)}%` : '—'}</td>}
                     <td>{pct !== null ? <span className={`badge ${pct >= 75 ? 'badge-success' : pct >= 50 ? 'badge-warning' : 'badge-error'}`}>{pct}%</span> : '—'}</td>
@@ -300,7 +302,7 @@ function SHSSubjectGrades({ subject }) {
                 <td><span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{hasWeights ? '—' : scored}</span></td>
                 <td>{hasWeights ? '—' : total}</td>
                 {hasWeights && <td><strong>100%</strong></td>}
-                <td>{finalPct > 0 ? <span className="badge badge-brand">{Math.round(finalPct)}%</span> : '—'}</td>
+                <td>{hasAnyScored ? <span className="badge badge-brand">{Math.round(finalPct)}%</span> : '—'}</td>
               </tr>
             </tbody>
           </table>
@@ -314,7 +316,7 @@ function SHSSubjectGrades({ subject }) {
       {/* Term Tabs */}
       <div className="tabs">
         {termNames.map(t => (
-          <button key={t} className={`tab-btn ${activeTab === t ? 'active' : ''}`} onClick={() => setActiveTab(t)}>{t}</button>
+          <button key={t} className={`tab-btn ${effectiveTab === t ? 'active' : ''}`} onClick={() => setActiveTab(t)}>{t}</button>
         ))}
       </div>
 
@@ -408,7 +410,7 @@ function SHSSubjectGrades({ subject }) {
   );
 }
 
-function SHSOverviewPage({ studentData, profile }) {
+function SHSOverviewPage({ studentData }) {
   if (!studentData) return <div style={{ display: 'flex', justifyContent: 'center', padding: 64 }}><LoadingSpinner size="lg" /></div>;
   const { student } = studentData;
   const subjects = student.subjects || [];
@@ -416,17 +418,19 @@ function SHSOverviewPage({ studentData, profile }) {
   const passedSubjects = subjects.filter(s => {
     const gs = s.gradingSummary;
     if (!gs) return false;
-    if (gs.remarks) return gs.remarks.toLowerCase().includes('pass');
-    const grade = gs.finalGrade ?? gs.term3 ?? gs.term2 ?? gs.term1;
-    return grade !== undefined && grade !== null && Number(grade) >= 75;
+    const rem = String(gs.remarks || '').toLowerCase();
+    if (rem && !rem.includes('hidden') && !rem.includes('tba')) return rem.includes('pass');
+    const grade = getLatestNumericGrade(gs, 50, 100);
+    return grade !== null && grade >= 75;
   }).length;
 
   const needsAttention = subjects.filter(s => {
     const gs = s.gradingSummary;
     if (!gs) return false;
-    if (gs.remarks) return gs.remarks.toLowerCase().includes('fail') || gs.remarks.toLowerCase().includes('needs attention');
-    const grade = gs.finalGrade ?? gs.term3 ?? gs.term2 ?? gs.term1;
-    return grade !== undefined && grade !== null && Number(grade) < 75;
+    const rem = String(gs.remarks || '').toLowerCase();
+    if (rem && !rem.includes('hidden') && !rem.includes('tba')) return rem.includes('fail') || rem.includes('needs attention');
+    const grade = getLatestNumericGrade(gs, 50, 100);
+    return grade !== null && grade < 75;
   }).length;
 
   return (
@@ -600,6 +604,18 @@ function SHSProfilePage({ user, profile, onRefresh }) {
   const [loading, setLoading] = useState(false);
   const fileRef = useRef();
 
+  useEffect(() => {
+    if (profile) {
+      setForm({
+        contactNo: profile.contactNo || '',
+        parentName: profile.parentName || '',
+        parentContactNo: profile.parentContactNo || '',
+        address: profile.address || ''
+      });
+      if (profile.photo) setPhotoPreview(profile.photo);
+    }
+  }, [profile]);
+
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
   const handleSaveProfile = async () => {
@@ -662,6 +678,10 @@ function SHSSettingsPage({ user, onRefresh }) {
   const [activeTab, setActiveTab] = useState('personalize');
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
+  useEffect(() => {
+    if (user?.theme) setCurrentTheme(user.theme);
+  }, [user?.theme]);
+
   const handleChangePassword = async () => {
     if (!form.currentPassword) { toast.error('Enter your current password.'); return; }
     if (!form.newPassword || form.newPassword.length < 6) { toast.error('New password must be at least 6 characters.'); return; }
@@ -683,7 +703,7 @@ function SHSSettingsPage({ user, onRefresh }) {
       await api.put('/student/theme', { theme: themeKey });
       toast.success('Theme updated successfully.');
       onRefresh?.();
-    } catch (err) {
+    } catch {
       toast.error('Failed to update theme.');
     } finally { setThemeLoading(false); }
   };
@@ -884,16 +904,11 @@ function CollegeAttendanceView({ attendance }) {
 function CollegeSubjectGrades({ subject }) {
   const termNames = Object.keys(subject.terms || {});
   const [activeTab, setActiveTab] = useState(termNames.length > 0 ? termNames[0] : 'PRELIMS');
-
-  useEffect(() => {
-    if (termNames.length > 0 && !termNames.includes(activeTab)) {
-      setActiveTab(termNames[0]);
-    }
-  }, [termNames, activeTab]);
+  const effectiveTab = termNames.includes(activeTab) ? activeTab : (termNames[0] || '');
 
   if (termNames.length === 0) return <div className="empty-state"><p className="empty-desc">No grade data available for this subject yet.</p></div>;
 
-  const term = subject.terms[activeTab];
+  const term = subject.terms[effectiveTab];
   if (!term) return null;
 
   const renderScoreTable = (items, label) => {
@@ -901,6 +916,7 @@ function CollegeSubjectGrades({ subject }) {
     
     const hasWeights = items.some(i => typeof i.weight === 'number');
     const total = items.reduce((s, i) => s + (i.hps || 0), 0);
+    const hasAnyScored = items.some(i => i.score !== null && i.score !== undefined && i.score !== '');
     const scored = items.reduce((s, i) => s + (i.score !== null && i.score !== undefined && i.score !== '' ? Number(i.score) : 0), 0);
 
     let finalPct = 0;
@@ -930,11 +946,12 @@ function CollegeSubjectGrades({ subject }) {
             </thead>
             <tbody>
               {items.map((item, i) => {
-                const pct = item.hps > 0 && item.score !== null && item.score !== '' ? Math.round((Number(item.score) / item.hps) * 100) : null;
+                const hasScore = item.score !== null && item.score !== undefined && item.score !== '';
+                const pct = item.hps > 0 && hasScore ? Math.round((Number(item.score) / item.hps) * 100) : null;
                 return (
                   <tr key={i}>
                     <td style={{ fontWeight: 600 }}>{item.label}</td>
-                    <td><span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{item.score ?? '—'}</span></td>
+                    <td><span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{hasScore ? item.score : '—'}</span></td>
                     <td style={{ color: 'var(--text-muted)' }}>{item.hps}</td>
                     {hasWeights && <td style={{ color: 'var(--text-muted)' }}>{typeof item.weight === 'number' ? `${Math.round(item.weight * 100)}%` : '—'}</td>}
                     <td>
@@ -952,7 +969,7 @@ function CollegeSubjectGrades({ subject }) {
                 <td><span style={{ fontFamily: 'var(--font-mono)', fontWeight: 800 }}>{hasWeights ? '—' : scored}</span></td>
                 <td>{hasWeights ? '—' : total}</td>
                 {hasWeights && <td><strong>100%</strong></td>}
-                <td>{finalPct > 0 ? <span className="badge badge-brand">{Math.round(finalPct)}%</span> : '—'}</td>
+                <td>{hasAnyScored ? <span className="badge badge-brand">{Math.round(finalPct)}%</span> : '—'}</td>
               </tr>
             </tbody>
           </table>
@@ -996,7 +1013,7 @@ function CollegeSubjectGrades({ subject }) {
       {/* Term Tabs */}
       <div className="tabs">
         {termNames.map(t => (
-          <button key={t} className={`tab-btn ${activeTab === t ? 'active' : ''}`} onClick={() => setActiveTab(t)}>
+          <button key={t} className={`tab-btn ${effectiveTab === t ? 'active' : ''}`} onClick={() => setActiveTab(t)}>
             {t}
           </button>
         ))}
@@ -1013,6 +1030,10 @@ function CollegeSubjectGrades({ subject }) {
                              (term.summary?.examWS !== null && term.summary?.examWS !== undefined);
             const displayInitial = hasInitial ? term.summary.initialGrade : (hasAnyWS ? fallbackInitial : null);
 
+            const wwPct = Math.round((subject.info?.weights?.writtenOral ?? 0.2) * 100);
+            const ptPct = Math.round((subject.info?.weights?.performanceTask ?? 0.3) * 100);
+            const exPct = Math.round((subject.info?.weights?.termExam ?? 0.5) * 100);
+
             return (
               <div className="grid-5" style={{ marginBottom: 4 }}>
                 {quizzesOrWw && (
@@ -1020,7 +1041,7 @@ function CollegeSubjectGrades({ subject }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                       <span style={{ fontSize: '1.25rem' }}>📝</span>
                       <p style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                        Quizzes (20% Wt)
+                        Quizzes ({wwPct}% Wt)
                       </p>
                     </div>
                     <p style={{ fontFamily: 'var(--font-mono)', fontWeight: 800, fontSize: '1.35rem' }}>
@@ -1034,7 +1055,7 @@ function CollegeSubjectGrades({ subject }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                       <span style={{ fontSize: '1.25rem' }}>🎯</span>
                       <p style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                        PT / Lab (30% Wt)
+                        PT / Lab ({ptPct}% Wt)
                       </p>
                     </div>
                     <p style={{ fontFamily: 'var(--font-mono)', fontWeight: 800, fontSize: '1.35rem' }}>
@@ -1048,7 +1069,7 @@ function CollegeSubjectGrades({ subject }) {
                     <div style={{ display: 'flex', alignItems: 'center', gap: 8, marginBottom: 8 }}>
                       <span style={{ fontSize: '1.25rem' }}>📋</span>
                       <p style={{ fontSize: '0.75rem', fontWeight: 600, color: 'var(--text-muted)' }}>
-                        Major Exam (50% Wt)
+                        Major Exam ({exPct}% Wt)
                       </p>
                     </div>
                     <p style={{ fontFamily: 'var(--font-mono)', fontWeight: 800, fontSize: '1.35rem' }}>
@@ -1238,7 +1259,7 @@ function CollegeSubjectGrades({ subject }) {
   );
 }
 
-function CollegeOverviewPage({ studentData, profile }) {
+function CollegeOverviewPage({ studentData }) {
   const [guideOpen, setGuideOpen] = useState(false);
   const navigate = useNavigate();
 
@@ -1253,11 +1274,8 @@ function CollegeOverviewPage({ studentData, profile }) {
   let totalGradePoints = 0;
   let gradedCount = 0;
   tertiarySubjects.forEach(s => {
-    const gs = s.gradingSummary;
-    if (!gs) return;
-    const gradeVal = gs.finalGrade || gs.term4 || gs.term3 || gs.term2 || gs.term1;
-    const num = Number(gradeVal);
-    if (!isNaN(num) && num >= 1.0 && num <= 5.0) {
+    const num = getLatestNumericGrade(s.gradingSummary, 1.0, 5.0);
+    if (num !== null) {
       totalGradePoints += num;
       gradedCount++;
     }
@@ -1269,23 +1287,21 @@ function CollegeOverviewPage({ studentData, profile }) {
   const passedSubjects = subjects.filter(s => {
     const gs = s.gradingSummary;
     if (!gs) return false;
-    if (gs.remarks) return gs.remarks.toLowerCase().includes('pass');
-    const grade = gs.finalGrade ?? gs.term4 ?? gs.term3 ?? gs.term2 ?? gs.term1;
-    if (grade === undefined || grade === null) return false;
-    const num = Number(grade);
-    if (isNaN(num)) return false;
-    return num <= 3.0;
+    const rem = String(gs.remarks || '').toLowerCase();
+    if (rem && !rem.includes('hidden') && !rem.includes('tba')) return rem.includes('pass');
+    const num = getLatestNumericGrade(gs, 1.0, 5.0);
+    return num !== null && num <= 3.0;
   }).length;
 
   const needsAttention = subjects.filter(s => {
     const gs = s.gradingSummary;
     if (!gs) return false;
-    if (gs.remarks) return gs.remarks.toLowerCase().includes('fail') || gs.remarks.toLowerCase().includes('needs attention') || gs.remarks.toLowerCase().includes('dropped');
-    const grade = gs.finalGrade ?? gs.term4 ?? gs.term3 ?? gs.term2 ?? gs.term1;
-    if (grade === undefined || grade === null) return false;
-    const num = Number(grade);
-    if (isNaN(num)) return false;
-    return num > 3.0;
+    const rem = String(gs.remarks || '').toLowerCase();
+    if (rem && !rem.includes('hidden') && !rem.includes('tba')) {
+      return rem.includes('fail') || rem.includes('needs attention') || rem.includes('dropped') || rem.includes('inc');
+    }
+    const num = getLatestNumericGrade(gs, 1.0, 5.0);
+    return num !== null && num > 3.0;
   }).length;
 
   const totalAbsences = subjects.reduce((tot, sub) => {
@@ -1618,6 +1634,18 @@ function CollegeProfilePage({ user, profile, onRefresh, studentData }) {
   const [loading, setLoading] = useState(false);
   const fileRef = useRef();
 
+  useEffect(() => {
+    if (profile) {
+      setForm({
+        contactNo: profile.contactNo || '',
+        parentName: profile.parentName || '',
+        parentContactNo: profile.parentContactNo || '',
+        address: profile.address || ''
+      });
+      if (profile.photo) setPhotoPreview(profile.photo);
+    }
+  }, [profile]);
+
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
   const handleSaveProfile = async () => {
@@ -1693,6 +1721,10 @@ function CollegeSettingsPage({ user, onRefresh }) {
   const [activeTab, setActiveTab] = useState('personalize');
   const set = (k, v) => setForm(f => ({ ...f, [k]: v }));
 
+  useEffect(() => {
+    if (user?.theme) setCurrentTheme(user.theme);
+  }, [user?.theme]);
+
   const handleChangePassword = async () => {
     if (!form.currentPassword) { toast.error('Enter your current password.'); return; }
     if (!form.newPassword || form.newPassword.length < 6) { toast.error('New password must be at least 6 characters.'); return; }
@@ -1714,7 +1746,7 @@ function CollegeSettingsPage({ user, onRefresh }) {
       await api.put('/student/theme', { theme: themeKey });
       toast.success('Theme updated successfully.');
       onRefresh?.();
-    } catch (err) {
+    } catch {
       toast.error('Failed to update theme.');
     } finally { setThemeLoading(false); }
   };
@@ -1838,7 +1870,7 @@ export default function StudentDashboard() {
       const res = await api.get('/student/grades');
       setStudentData(res.data);
       setProfile(res.data.profile);
-    } catch (err) {
+    } catch {
       toast.error('Failed to load grades.');
     } finally { setLoading(false); }
   };
@@ -1919,12 +1951,14 @@ export default function StudentDashboard() {
           isCollege ? (
             <>
               <PageHeader title="Student Profile" subtitle="Manage your account information and contact records" />
-              <CollegeProfilePage user={user} profile={profile} onRefresh={() => { loadData(); refresh(); }} studentData={studentData} />
+              {loading ? <div style={{ display: 'flex', justifyContent: 'center', padding: 64 }}><LoadingSpinner size="lg" /></div>
+                : <CollegeProfilePage user={user} profile={profile} onRefresh={() => { loadData(); refresh(); }} studentData={studentData} />}
             </>
           ) : (
             <>
               <PageHeader title="My Profile" subtitle="Manage your account and personal information" />
-              <SHSProfilePage user={user} profile={profile} onRefresh={() => { loadData(); refresh(); }} />
+              {loading ? <div style={{ display: 'flex', justifyContent: 'center', padding: 64 }}><LoadingSpinner size="lg" /></div>
+                : <SHSProfilePage user={user} profile={profile} onRefresh={() => { loadData(); refresh(); }} />}
             </>
           )
         } />
@@ -1933,15 +1967,18 @@ export default function StudentDashboard() {
           isCollege ? (
             <>
               <PageHeader title="Account Settings" subtitle="Personalize preferences and manage your credentials" />
-              <CollegeSettingsPage user={user} onRefresh={() => { loadData(); refresh(); }} />
+              {loading ? <div style={{ display: 'flex', justifyContent: 'center', padding: 64 }}><LoadingSpinner size="lg" /></div>
+                : <CollegeSettingsPage user={user} onRefresh={() => { loadData(); refresh(); }} />}
             </>
           ) : (
             <>
               <PageHeader title="Settings" subtitle="Manage your account preferences and security" />
-              <SHSSettingsPage user={user} onRefresh={() => { loadData(); refresh(); }} />
+              {loading ? <div style={{ display: 'flex', justifyContent: 'center', padding: 64 }}><LoadingSpinner size="lg" /></div>
+                : <SHSSettingsPage user={user} onRefresh={() => { loadData(); refresh(); }} />}
             </>
           )
         } />
+        <Route path="*" element={<Navigate to="/student" replace />} />
       </Routes>
     </AppLayout>
   );

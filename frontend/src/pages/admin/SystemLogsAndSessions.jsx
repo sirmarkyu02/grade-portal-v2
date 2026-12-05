@@ -1,10 +1,10 @@
-import React, { useState, useEffect, useMemo, useRef } from 'react';
+import React, { useState, useEffect, useMemo } from 'react';
 import { 
   Users, Shield, ShieldCheck, Activity, Clock, Search, RefreshCw, 
   Trash2, Download, AlertTriangle, Monitor, Smartphone, Tablet, 
   Eye, Copy, Check, LogIn, LogOut, Cloud, UserCheck, Key, 
   Sliders, HardDrive, Database, Globe, ChevronLeft, ChevronRight,
-  Filter, CheckCircle, ExternalLink, X
+  CheckCircle
 } from 'lucide-react';
 import { LoadingSpinner, Modal, ConfirmModal } from '../../components/Layout';
 import { useAuth } from '../../App';
@@ -27,13 +27,13 @@ export default function SystemLogsAndSessions() {
   const [loading, setLoading] = useState(true);
   const [refreshing, setRefreshing] = useState(false);
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const [lastUpdated, setLastUpdated] = useState(new Date());
+  const [lastUpdated, setLastUpdated] = useState(() => new Date());
 
   // Sessions filters
   const [sessionSearch, setSessionSearch] = useState('');
   const [sessionRoleFilter, setSessionRoleFilter] = useState('all');
   const [sessionDeviceFilter, setSessionDeviceFilter] = useState('all');
-  const [sessionSort, setSessionSort] = useState('recent'); // 'recent' | 'longest' | 'name'
+  const [sessionSort] = useState('recent'); // 'recent' | 'longest' | 'name'
 
   // Activity logs filters & pagination
   const [logSearch, setLogSearch] = useState('');
@@ -256,8 +256,8 @@ export default function SystemLogsAndSessions() {
 
   // Export logs to CSV
   const exportToCSV = () => {
-    if (!logs.length) {
-      toast.error('No activity logs to export.');
+    if (!filteredLogs.length) {
+      toast.error('No matching activity logs to export.');
       return;
     }
     const headers = ['Timestamp', 'Date & Time', 'User ID', 'Role', 'Action', 'Category', 'Details', 'IP Address', 'Device', 'OS', 'Browser'];
@@ -275,31 +275,53 @@ export default function SystemLogsAndSessions() {
       `"${l.browser || 'Unknown'}"`
     ]);
 
-    const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
-    const encodedUri = encodeURI(csvContent);
+    const csvText = [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
+    const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', encodedUri);
-    link.setAttribute('download', `GradePortal_AuditLogs_${new Date().toISOString().slice(0, 10)}.csv`);
+    link.href = url;
+    link.download = `GradePortal_AuditLogs_${new Date().toISOString().slice(0, 10)}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
     toast.success(`Exported ${filteredLogs.length} audit logs to CSV`);
   };
 
   // Export logs to JSON
   const exportToJSON = () => {
-    if (!logs.length) {
-      toast.error('No activity logs to export.');
+    if (!filteredLogs.length) {
+      toast.error('No matching activity logs to export.');
       return;
     }
-    const dataStr = 'data:text/json;charset=utf-8,' + encodeURIComponent(JSON.stringify(filteredLogs, null, 2));
+    const blob = new Blob([JSON.stringify(filteredLogs, null, 2)], { type: 'application/json;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
-    link.setAttribute('href', dataStr);
-    link.setAttribute('download', `GradePortal_AuditLogs_${new Date().toISOString().slice(0, 10)}.json`);
+    link.href = url;
+    link.download = `GradePortal_AuditLogs_${new Date().toISOString().slice(0, 10)}.json`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    URL.revokeObjectURL(url);
     toast.success(`Exported ${filteredLogs.length} audit logs to JSON`);
+  };
+
+  const handleDownloadBackup = async () => {
+    try {
+      const toastId = toast.loading('Generating system backup...');
+      const res = await api.get('/admin/backup', { responseType: 'blob' });
+      const url = URL.createObjectURL(new Blob([res.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `GradePortal_Backup_${Date.now()}.zip`;
+      document.body.appendChild(link);
+      link.click();
+      document.body.removeChild(link);
+      URL.revokeObjectURL(url);
+      toast.success('Backup downloaded!', { id: toastId });
+    } catch {
+      toast.error('Failed to download backup.');
+    }
   };
 
   // Device icon renderer
@@ -456,13 +478,14 @@ export default function SystemLogsAndSessions() {
     return list;
   }, [logs, logSearch, logRoleFilter, logCategoryFilter, logDateFilter]);
 
+  const totalPages = Math.ceil(filteredLogs.length / pageSize) || 1;
+  const effectivePage = Math.min(currentPage, totalPages);
+
   // Paginated logs
   const paginatedLogs = useMemo(() => {
-    const start = (currentPage - 1) * pageSize;
+    const start = (effectivePage - 1) * pageSize;
     return filteredLogs.slice(start, start + pageSize);
-  }, [filteredLogs, currentPage, pageSize]);
-
-  const totalPages = Math.ceil(filteredLogs.length / pageSize) || 1;
+  }, [filteredLogs, effectivePage, pageSize]);
 
   if (loading) {
     return (
@@ -1145,21 +1168,21 @@ export default function SystemLogsAndSessions() {
             <div style={{ display: 'flex', alignItems: 'center', gap: 6 }}>
               <button 
                 className="btn btn-ghost btn-sm"
-                onClick={() => setCurrentPage(p => Math.max(1, p - 1))}
-                disabled={currentPage === 1}
+                onClick={() => setCurrentPage(Math.max(1, effectivePage - 1))}
+                disabled={effectivePage === 1}
                 style={{ padding: '4px 8px' }}
               >
                 <ChevronLeft size={16} /> Previous
               </button>
 
               <span style={{ fontSize: '0.8125rem', padding: '0 8px', fontWeight: 600 }}>
-                Page {currentPage} of {totalPages}
+                Page {effectivePage} of {totalPages}
               </span>
 
               <button 
                 className="btn btn-ghost btn-sm"
-                onClick={() => setCurrentPage(p => Math.min(totalPages, p + 1))}
-                disabled={currentPage >= totalPages}
+                onClick={() => setCurrentPage(Math.min(totalPages, effectivePage + 1))}
+                disabled={effectivePage >= totalPages}
                 style={{ padding: '4px 8px' }}
               >
                 Next <ChevronRight size={16} />
@@ -1267,9 +1290,9 @@ export default function SystemLogsAndSessions() {
                   <p style={{ fontSize: '0.8rem', color: 'var(--text-muted)', margin: '0 0 12px 0' }}>
                     Download a complete compressed archive containing Excel grades, settings, profiles, and audit records.
                   </p>
-                  <a href="/api/admin/backup" className="btn btn-secondary btn-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <button type="button" onClick={handleDownloadBackup} className="btn btn-secondary btn-sm" style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
                     <Download size={14} /> Download Backup
-                  </a>
+                  </button>
                 </div>
               </div>
 

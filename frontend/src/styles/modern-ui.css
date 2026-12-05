@@ -5,8 +5,7 @@
    ========================================================================== */
 
 /* ─── Modern Theme Variables ──────────────────────────────────────────────── */
-[data-ui-mode="modern"],
-body.ui-modern {
+[data-ui-mode="modern"] {
   --bg-page: #f8fafc;
   --bg-card: rgba(255, 255, 255, 0.92);
   --bg-sidebar: rgba(255, 255, 255, 0.88);

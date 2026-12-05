@@ -1,11 +1,20 @@
-import React, { useState, useEffect, useCallback } from 'react';
-import { Routes, Route, useNavigate, useLocation } from 'react-router-dom';
-import { LayoutDashboard, BookOpen, Upload, Download, Edit3, Save, X, Search, RotateCcw, Eye, EyeOff, Users, Settings, Activity, Award, Printer, FileSpreadsheet, ChevronDown, Sliders, Cloud, CloudUpload, CloudDownload, CheckCircle2, AlertTriangle, RefreshCw, ExternalLink, Trash2, Clock, ShieldAlert, Send, Server, Laptop, Wifi, ArrowRight, ShieldCheck } from 'lucide-react';
+import React, { useState, useEffect, useCallback, useRef } from 'react';
+import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
+import { LayoutDashboard, BookOpen, Upload, Download, Edit3, Save, X, Search, RotateCcw, Eye, Users, Settings, Activity, Award, Printer, FileSpreadsheet, ChevronDown, Sliders, Cloud, CloudUpload, CloudDownload, AlertTriangle, RefreshCw, ExternalLink, Trash2, Clock, Server, Laptop, ArrowRight, ShieldCheck } from 'lucide-react';
 import { AppLayout, PageHeader, GradePill, StatusBadge, EmptyState, LoadingSpinner, Modal, DropdownMenu, DropdownItem, DropdownDivider, DropdownHeader } from '../../components/Layout';
-import { useAuth } from '../../App';
 import api from '../../api';
 import toast from 'react-hot-toast';
 import { useDropzone } from 'react-dropzone';
+
+const isAttTermMatch = (recordTerm, selectedTerm) => {
+  if (!recordTerm) return true;
+  const rt = String(recordTerm).trim().toUpperCase();
+  const st = String(selectedTerm || '').trim().toUpperCase();
+  if (rt === st) return true;
+  const tNum = st.match(/^TERM\s*(\d+)$/);
+  if (tNum && rt === `T${tNum[1]}`) return true;
+  return false;
+};
 
 // ─── Teacher Delete Class Modal ──────────────────────────────────────────────
 function TeacherDeleteClassModal({ classInfo, onClose, onSuccess }) {
@@ -377,23 +386,21 @@ function ClassListPage({ onSelectClass }) {
   const cloudFilesCount = cloudStatus?.cloudInfo?.filesLoaded;
   const cloudStudentsCount = cloudStatus?.cloudInfo?.totalStudents;
   const hasCloudDiff = cloudStatus?.online && cloudFilesCount !== undefined && cloudFilesCount !== classes.length;
-  const filesDiff = (cloudFilesCount || 0) - classes.length;
-  const studentDiff = (cloudStudentsCount || 0) - teacherStudentsCount;
 
   return (
     <div className="page-content fade-in">
       {/* Teacher Welcome Banner */}
-      <div style={{ 
-        borderRadius: 24, 
-        background: 'linear-gradient(135deg, var(--brand-600) 0%, var(--brand-400) 100%)', 
-        padding: '36px 40px', 
-        marginBottom: 24, 
-        color: 'white', 
-        display: 'flex', 
-        alignItems: 'center', 
-        justifyContent: 'space-between', 
-        gap: 16, 
-        overflow: 'hidden', 
+      <div style={{
+        borderRadius: 24,
+        background: 'linear-gradient(135deg, var(--brand-600) 0%, var(--brand-400) 100%)',
+        padding: '36px 40px',
+        marginBottom: 24,
+        color: 'white',
+        display: 'flex',
+        alignItems: 'center',
+        justifyContent: 'space-between',
+        gap: 16,
+        overflow: 'hidden',
         position: 'relative',
         boxShadow: 'var(--shadow-brand)'
       }}>
@@ -703,7 +710,7 @@ function ClassListPage({ onSelectClass }) {
             </div>
           )}
         </div>
-        
+
         <div className="upload-section" style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
           <h3 style={{ fontWeight: 800, fontSize: '1.25rem' }}>Upload / Re-upload</h3>
           <div className="card" style={{ padding: 24, background: 'var(--brand-50)', border: '1px dashed var(--brand-300)', boxShadow: 'none' }}>
@@ -718,9 +725,9 @@ function ClassListPage({ onSelectClass }) {
 
       {/* Sync All Classes Authorization Modal */}
       {syncAllModalOpen && (
-        <Modal 
-          open={syncAllModalOpen} 
-          onClose={() => { if (!syncingAll) setSyncAllModalOpen(false); }} 
+        <Modal
+          open={syncAllModalOpen}
+          onClose={() => { if (!syncingAll) setSyncAllModalOpen(false); }}
           title={syncAllMode === 'pull' ? 'Authorize Pull from AWS Cloud (Online ➔ Offline)' : 'Authorize Push to AWS Cloud (Offline ➔ Online)'}
           size="md"
           footer={
@@ -765,8 +772,8 @@ function ClassListPage({ onSelectClass }) {
                 <div>
                   <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)', fontWeight: 600 }}>Source Origin</div>
                   <div style={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text-main)' }}>
-                    {syncAllMode === 'push' 
-                      ? `Offline Workstation (${classes.length} classes • ${teacherStudentsCount} students)` 
+                    {syncAllMode === 'push'
+                      ? `Offline Workstation (${classes.length} classes • ${teacherStudentsCount} students)`
                       : `Live AWS EC2 Cloud (${cloudFilesCount || 0} classes • ${cloudStudentsCount || 0} students)`}
                   </div>
                 </div>
@@ -796,8 +803,8 @@ function ClassListPage({ onSelectClass }) {
                 <div>
                   <div style={{ fontSize: '0.72rem', textTransform: 'uppercase', color: 'var(--text-muted)', fontWeight: 600 }}>Destination Hub</div>
                   <div style={{ fontSize: '0.875rem', fontWeight: 700, color: 'var(--text-main)' }}>
-                    {syncAllMode === 'push' 
-                      ? `Live AWS EC2 Cloud (${cloudStudentsCount || 0} students online)` 
+                    {syncAllMode === 'push'
+                      ? `Live AWS EC2 Cloud (${cloudStudentsCount || 0} students online)`
                       : `Offline Workstation (${teacherStudentsCount} students local)`}
                   </div>
                 </div>
@@ -929,8 +936,8 @@ function ManageColumnsModal({ classInfo, isTermLocked, onClose, onSaved, initial
       .then(r => {
         setHeaders(r.data);
         const terms = Object.keys(r.data.columns || {});
-        if (terms.length > 0 && !terms.includes(activeTermTab)) {
-          setActiveTermTab(terms[0]);
+        if (terms.length > 0) {
+          setActiveTermTab(prev => (terms.includes(prev) ? prev : terms[0]));
         }
       })
       .catch(() => toast.error('Failed to load headers.'))
@@ -941,7 +948,8 @@ function ManageColumnsModal({ classInfo, isTermLocked, onClose, onSaved, initial
     setHeaders(prev => {
       const next = { ...prev };
       if (type === 'attendance') {
-        const idx = next.attendance.findIndex(a => !a.dateStr);
+        let idx = next.attendance.findIndex(a => !a.dateStr && (!a.term || isAttTermMatch(a.term, activeTermTab)));
+        if (idx === -1) idx = next.attendance.findIndex(a => !a.dateStr);
         if (idx !== -1) {
           next.attendance = [...next.attendance];
           const attTerm = classInfo.templateType === 'tertiary' ? activeTermTab : activeTermTab.replace('Term ', 'T');
@@ -954,11 +962,11 @@ function ManageColumnsModal({ classInfo, isTermLocked, onClose, onSaved, initial
         termData[type] = [...termData[type]];
         const idx = termData[type].findIndex(i => i.hps === null || i.hps === undefined || i.hps === '');
         if (idx !== -1) {
-           const activeCount = termData[type].filter(i => i.hps !== null && i.hps !== undefined && i.hps !== '').length;
-           const prefix = classInfo.templateType === 'tertiary' 
-             ? (type === 'ww' ? 'Q' : 'PRC')
-             : (type === 'ww' ? 'WW' : 'PT');
-           termData[type][idx] = { ...termData[type][idx], hps: 10, label: `${prefix}${activeCount + 1}` };
+          const activeCount = termData[type].filter(i => i.hps !== null && i.hps !== undefined && i.hps !== '').length;
+          const prefix = classInfo.templateType === 'tertiary'
+            ? (type === 'ww' ? 'Q' : 'PRC')
+            : (type === 'ww' ? 'WW' : 'PT');
+          termData[type][idx] = { ...termData[type][idx], hps: 10, label: `${prefix}${activeCount + 1}` };
         } else {
           toast.error(`No more columns available for ${type.toUpperCase()}.`);
         }
@@ -995,8 +1003,9 @@ function ManageColumnsModal({ classInfo, isTermLocked, onClose, onSaved, initial
     try {
       const updates = [];
       const attendanceUpdates = [];
+      let skippedLocked = 0;
       for (const [termName, termData] of Object.entries(headers.columns)) {
-        if (isTermLocked(termName)) continue;
+        if (isTermLocked(termName)) { skippedLocked++; continue; }
         for (const w of termData.ww) updates.push({ termName, col: w.col, hps: w.hps, label: w.label, dateStr: w.date });
         for (const p of termData.pt) updates.push({ termName, col: p.col, hps: p.hps, label: p.label, dateStr: p.date });
         if (termData.exam) {
@@ -1004,9 +1013,14 @@ function ManageColumnsModal({ classInfo, isTermLocked, onClose, onSaved, initial
         }
       }
       for (const a of headers.attendance) {
-        const fullTermName = a.term ? a.term.replace('T', 'Term ') : null;
-        if (fullTermName && isTermLocked(fullTermName)) continue;
+        const rawT = a.term ? String(a.term).trim() : '';
+        const fullTermName = /^T\d+$/i.test(rawT) ? rawT.replace(/^T/i, 'Term ') : (rawT || null);
+        if (fullTermName && isTermLocked(fullTermName)) { skippedLocked++; continue; }
         attendanceUpdates.push({ col: a.col, dateStr: a.dateStr, term: a.term });
+      }
+      if (updates.length === 0 && attendanceUpdates.length === 0 && skippedLocked > 0) {
+        toast.error('Selected terms are locked by the administrator.');
+        return;
       }
       await api.put(`/teacher/class/${encodeURIComponent(classInfo.fileName)}/headers`, { updates, attendanceUpdates });
       toast.success('Activities/Attendance saved successfully!');
@@ -1023,9 +1037,9 @@ function ManageColumnsModal({ classInfo, isTermLocked, onClose, onSaved, initial
 
   const renderTable = (items, type) => {
     if (!items) return null;
-    const activeItems = type === 'exam' ? items : items.filter(item => type === 'attendance' ? item.dateStr : (item.hps !== null && item.hps !== undefined && item.hps !== ''));
+    const activeItems = type === 'exam' ? items : items.filter(item => type === 'attendance' ? item.dateStr : (item.hps !== null && item.hps !== undefined));
     const isLocked = isTermLocked(activeTermTab);
-    
+
     return (
       <div>
         <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
@@ -1045,7 +1059,7 @@ function ManageColumnsModal({ classInfo, isTermLocked, onClose, onSaved, initial
             <table className="data-table">
               <thead style={{ position: 'sticky', top: 0, zIndex: 10, background: 'white' }}>
                 <tr>
-                  <th style={{width: 50}}>#</th>
+                  <th style={{ width: 50 }}>#</th>
                   {type !== 'attendance' && <th>HPS</th>}
                   <th>Label / Term</th>
                   <th>Date</th>
@@ -1054,49 +1068,49 @@ function ManageColumnsModal({ classInfo, isTermLocked, onClose, onSaved, initial
               </thead>
               <tbody>
                 {activeItems.map((item, i) => (
-              <tr key={item.col}>
-                <td>{i + 1}</td>
-                {type !== 'attendance' && (
-                  <td>
-                    <input type="number" min="0" value={item.hps ?? ''} onChange={e => handleUpdate(type, item.col, 'hps', e.target.value ? Number(e.target.value) : null)} style={{ width: 80, padding: 4 }} disabled={isLocked} />
-                  </td>
-                )}
-                <td>
-                  {type === 'exam' ? (
-                    <span style={{
-                      fontWeight: 500,
-                      color: 'var(--text-secondary)',
-                      whiteSpace: 'nowrap'
-                    }}>
-                      {item.label}
-                    </span>
-                  ) : (
-                    <input type="text" value={type === 'attendance' ? (item.term || '') : (item.label || '')} onChange={e => handleUpdate(type, item.col, type === 'attendance' ? 'term' : 'label', e.target.value)} style={{ width: 100, padding: 4 }} disabled={isLocked} />
-                  )}
-                </td>
-                <td>
-                  <input type="text" placeholder="e.g. 10/06/2026" value={type === 'attendance' ? (item.dateStr || '') : (item.date || '')} onChange={e => handleUpdate(type, item.col, type === 'attendance' ? 'dateStr' : 'date', e.target.value)} style={{ width: 120, padding: 4 }} disabled={isLocked} />
-                </td>
-                {type !== 'exam' && (
-                  <td>
-                    <button className="btn btn-ghost btn-sm" disabled={isLocked} onClick={() => {
-                      if (type === 'attendance') {
-                        handleUpdate(type, item.col, 'dateStr', '');
-                        handleUpdate(type, item.col, 'term', '');
-                      } else {
-                        handleUpdate(type, item.col, 'hps', null);
-                        handleUpdate(type, item.col, 'label', '');
-                        handleUpdate(type, item.col, 'date', '');
-                      }
-                    }} style={{ color: 'var(--danger)' }} title="Remove item"><X size={14}/></button>
-                  </td>
-                )}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        </div>
-      )}
+                  <tr key={item.col}>
+                    <td>{i + 1}</td>
+                    {type !== 'attendance' && (
+                      <td>
+                        <input type="number" min="0" value={item.hps ?? ''} onChange={e => handleUpdate(type, item.col, 'hps', e.target.value === '' ? '' : Number(e.target.value))} style={{ width: 80, padding: 4 }} disabled={isLocked} />
+                      </td>
+                    )}
+                    <td>
+                      {type === 'exam' ? (
+                        <span style={{
+                          fontWeight: 500,
+                          color: 'var(--text-secondary)',
+                          whiteSpace: 'nowrap'
+                        }}>
+                          {item.label}
+                        </span>
+                      ) : (
+                        <input type="text" value={type === 'attendance' ? (item.term || '') : (item.label || '')} onChange={e => handleUpdate(type, item.col, type === 'attendance' ? 'term' : 'label', e.target.value)} style={{ width: 100, padding: 4 }} disabled={isLocked} />
+                      )}
+                    </td>
+                    <td>
+                      <input type="text" placeholder="e.g. 10/06/2026" value={type === 'attendance' ? (item.dateStr || '') : (item.date || '')} onChange={e => handleUpdate(type, item.col, type === 'attendance' ? 'dateStr' : 'date', e.target.value)} style={{ width: 120, padding: 4 }} disabled={isLocked} />
+                    </td>
+                    {type !== 'exam' && (
+                      <td>
+                        <button className="btn btn-ghost btn-sm" disabled={isLocked} onClick={() => {
+                          if (type === 'attendance') {
+                            handleUpdate(type, item.col, 'dateStr', '');
+                            handleUpdate(type, item.col, 'term', '');
+                          } else {
+                            handleUpdate(type, item.col, 'hps', null);
+                            handleUpdate(type, item.col, 'label', '');
+                            handleUpdate(type, item.col, 'date', '');
+                          }
+                        }} style={{ color: 'var(--danger)' }} title="Remove item"><X size={14} /></button>
+                      </td>
+                    )}
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
       </div>
     );
   };
@@ -1120,14 +1134,14 @@ function ManageColumnsModal({ classInfo, isTermLocked, onClose, onSaved, initial
         <button className={`tab-btn ${activeComponentTab === 'attendance' ? 'active' : ''}`} onClick={() => setActiveComponentTab('attendance')}>Attendance</button>
       </div>
       <div className="tabs" style={{ marginBottom: 16 }}>
-          {Object.keys(headers.columns || {}).map(t => (
-            <button key={t} className={`tab-btn ${activeTermTab === t ? 'active' : ''}`} onClick={() => setActiveTermTab(t)}>{t}</button>
-          ))}
-        </div>
+        {Object.keys(headers.columns || {}).map(t => (
+          <button key={t} className={`tab-btn ${activeTermTab === t ? 'active' : ''}`} onClick={() => setActiveTermTab(t)}>{t}</button>
+        ))}
+      </div>
       {activeComponentTab === 'ww' && renderTable(headers.columns?.[activeTermTab]?.ww, 'ww')}
       {activeComponentTab === 'pt' && renderTable(headers.columns?.[activeTermTab]?.pt, 'pt')}
       {activeComponentTab === 'exam' && renderTable(headers.columns?.[activeTermTab]?.exam, 'exam')}
-      {activeComponentTab === 'attendance' && renderTable(headers.attendance?.filter(a => !a.term || String(a.term).includes(activeTermTab.replace('Term ', '')) || a.term === activeTermTab), 'attendance')}
+      {activeComponentTab === 'attendance' && renderTable(headers.attendance?.filter(a => isAttTermMatch(a.term, activeTermTab)), 'attendance')}
       <div style={{ marginTop: 24, display: 'flex', justifyContent: 'flex-end', gap: 12 }}>
         <button className="btn btn-ghost" onClick={onClose} disabled={saving}>Cancel</button>
         <button className="btn btn-primary" onClick={handleSave} disabled={saving}>
@@ -1149,7 +1163,6 @@ function ClassSettingsModal({ classInfo, settings, onClose, onSaved }) {
       ...settings
     };
   });
-  const [saving, setSaving] = useState(false);
 
   const updateSetting = async (key, val, subKey) => {
     let newForm = { ...form };
@@ -1159,7 +1172,7 @@ function ClassSettingsModal({ classInfo, settings, onClose, onSaved }) {
       newForm[key] = val;
     }
     setForm(newForm);
-    
+
     // Auto-save
     try {
       await api.put(`/teacher/class/${encodeURIComponent(classInfo.fileName)}/settings`, newForm);
@@ -1187,7 +1200,7 @@ function ClassSettingsModal({ classInfo, settings, onClose, onSaved }) {
       <p style={{ color: 'var(--text-muted)', marginBottom: 24, fontSize: '0.9rem', lineHeight: 1.5 }}>
         Manage what students can see in their grade portal. You can hide an entire term (all scores and grades) or just hide the final calculated grade for that term.
       </p>
-      
+
       <div style={{ display: 'flex', flexDirection: 'column', gap: 16, maxHeight: '60vh', overflowY: 'auto', paddingRight: 8 }}>
         {terms.map(t => {
           const isTermHidden = form[t.hideKey] === true;
@@ -1216,10 +1229,10 @@ function ClassSettingsModal({ classInfo, settings, onClose, onSaved }) {
                   </div>
                 </div>
                 <label className="toggle" title={`Toggle ${t.name} Visibility`}>
-                  <input 
-                    type="checkbox" 
-                    checked={!isTermHidden} 
-                    onChange={e => updateSetting(t.hideKey, !e.target.checked)} 
+                  <input
+                    type="checkbox"
+                    checked={!isTermHidden}
+                    onChange={e => updateSetting(t.hideKey, !e.target.checked)}
                   />
                   <span className="toggle-slider" />
                 </label>
@@ -1234,13 +1247,13 @@ function ClassSettingsModal({ classInfo, settings, onClose, onSaved }) {
                       </div>
                     </div>
                     <label className="toggle toggle-sm">
-                      <input 
-                        type="checkbox" 
-                        checked={isFinalReleased} 
+                      <input
+                        type="checkbox"
+                        checked={isFinalReleased}
                         onChange={e => {
                           updateSetting('releaseFinals', e.target.checked, t.name);
-                          if (t.termKey) updateSetting('releaseFinals', e.target.checked, t.termKey);
-                        }} 
+                          if (t.termKey && t.termKey !== t.name) updateSetting('releaseFinals', e.target.checked, t.termKey);
+                        }}
                       />
                       <span className="toggle-slider" />
                     </label>
@@ -1255,13 +1268,13 @@ function ClassSettingsModal({ classInfo, settings, onClose, onSaved }) {
                       </div>
                     </div>
                     <label className="toggle toggle-sm">
-                      <input 
-                        type="checkbox" 
-                        checked={isBreakdownHidden} 
+                      <input
+                        type="checkbox"
+                        checked={isBreakdownHidden}
                         onChange={e => {
                           updateSetting('hideBreakdown', e.target.checked, t.name);
-                          if (t.termKey) updateSetting('hideBreakdown', e.target.checked, t.termKey);
-                        }} 
+                          if (t.termKey && t.termKey !== t.name) updateSetting('hideBreakdown', e.target.checked, t.termKey);
+                        }}
                       />
                       <span className="toggle-slider" />
                     </label>
@@ -1367,7 +1380,7 @@ function ClassConfigModal({ classInfo, isTermLocked = () => false, settings = {}
 
 // ─── Grade Edit Mode ──────────────────────────────────────────────────────────
 
-function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
+function GradeEditModal({ classInfo, initialMode = 'table' }) {
   const [students, setStudents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -1396,7 +1409,7 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
       } else if (e.key === 'ArrowLeft') {
         nextCol = Math.max(colIdx - 1, 0);
       }
-      
+
       if (nextRow !== rowIdx || nextCol !== colIdx) {
         const nextInput = document.querySelector(`input[data-row="${nextRow}"][data-col="${nextCol}"]`);
         if (nextInput) {
@@ -1428,19 +1441,19 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
     loadClassData().finally(() => setLoading(false));
   }, [loadClassData]);
 
-  const updateScore = (studentNo, termName, col, row, hps, label, value, sheet) => {
+  const updateScore = (studentNo, termName, col, row, hps, label, value, sheet, attTerm) => {
     setChanges(prev => {
-      const key = `${studentNo}-${termName}-${col}`;
+      const key = `${studentNo}-${termName}-${sheet || ''}-${col}`;
       const newChanges = { ...prev };
       if (!newChanges[studentNo]) newChanges[studentNo] = {};
       if (!newChanges[studentNo][termName]) newChanges[studentNo][termName] = {};
-      newChanges[studentNo][termName][key] = { studentNo, termName, col, row, hps, label, value, sheet };
+      newChanges[studentNo][termName][key] = { studentNo, termName, col, row, hps, label, value, sheet, ...(attTerm ? { term: attTerm } : {}) };
       return newChanges;
     });
   };
 
-  const getScore = (studentNo, termName, col, originalScore) => {
-    const key = `${studentNo}-${termName}-${col}`;
+  const getScore = (studentNo, termName, col, originalScore, sheet = '') => {
+    const key = `${studentNo}-${termName}-${sheet || ''}-${col}`;
     const change = changes[studentNo]?.[termName]?.[key];
     return change !== undefined ? change.value : originalScore;
   };
@@ -1480,11 +1493,11 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
     setSaving(false);
   };
 
-    const saveAllChanges = async () => {
+  const saveAllChanges = async () => {
     const studentNos = Object.keys(changes);
     if (studentNos.length === 0) { toast('No changes to save.'); return; }
     setSaving(true);
-    
+
     const updatesByStudent = {};
     for (const studentNo of studentNos) {
       const studentChanges = changes[studentNo];
@@ -1507,23 +1520,22 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
     } catch (err) {
       toast.error(err.response?.data?.error || 'Save failed.');
     }
-    
+
     setSaving(false);
   };
 
   const filtered = students.filter(s => s.name.toLowerCase().includes(search.toLowerCase()) || s.studentNo.includes(search));
 
 
-  const termNames = students.length > 0 ? Object.keys(students[0].terms || {}) : ['Term 1', 'Term 2', 'Term 3'];
+  const termNames = students.length > 0
+    ? Object.keys(students[0].terms || {})
+    : (classInfo.templateType === 'tertiary' ? ['PRELIMS', 'MIDTERM', 'PRE-FINALS', 'FINALS'] : ['Term 1', 'Term 2', 'Term 3']);
   const visibleTerms = termNames;
+  const effectiveTermTab = visibleTerms.includes(activeTermTab) ? activeTermTab : (visibleTerms[0] || activeTermTab);
 
-
-  useEffect(() => {
-    if (visibleTerms.length > 0) {
-      if (!activeTermTab) setActiveTermTab(visibleTerms[0]);
-    }
-  }, [activeTermTab, visibleTerms]);
-
+  const wwPctLbl = Math.round((classInfo.weights?.writtenOral ?? 0.2) * 100);
+  const ptPctLbl = Math.round((classInfo.weights?.performanceTask ?? 0.3) * 100);
+  const exPctLbl = Math.round((classInfo.weights?.termExam ?? 0.5) * 100);
 
   const renderStudentTermEditor = (student, termName) => {
     const term = student.terms?.[termName];
@@ -1531,9 +1543,9 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
         {[
-          [classInfo.templateType === 'tertiary' ? 'Quizzes (20%)' : 'Written Works', term.quizzes || term.writtenWorks],
-          [classInfo.templateType === 'tertiary' ? 'Performance Tasks / Laboratory (30%)' : 'Performance Tasks', term.performanceTasks],
-          [classInfo.templateType === 'tertiary' ? 'Major Examination (50%)' : 'Examinations', Object.values(term.exams || {})]
+          [classInfo.templateType === 'tertiary' ? `Quizzes (${wwPctLbl}%)` : 'Written Works', term.quizzes || term.writtenWorks],
+          [classInfo.templateType === 'tertiary' ? `Performance Tasks / Laboratory (${ptPctLbl}%)` : 'Performance Tasks', term.performanceTasks],
+          [classInfo.templateType === 'tertiary' ? `Major Examination (${exPctLbl}%)` : 'Examinations', Object.values(term.exams || {})]
         ].map(([title, items]) => (
           items && items.length > 0 ? (
             <div key={title}>
@@ -1545,7 +1557,7 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
                   </thead>
                   <tbody>
                     {items.map((item, i) => {
-                      const val = getScore(student.studentNo, title === 'Attendance' ? 'Attendance' : termName, item.col, title === 'Attendance' ? item.status : item.score);
+                      const val = getScore(student.studentNo, title === 'Attendance' ? 'Attendance' : termName, item.col, title === 'Attendance' ? item.status : item.score, item.sheet);
                       const changed = val !== (title === 'Attendance' ? item.status : item.score);
                       return (
                         <tr key={i}>
@@ -1563,7 +1575,7 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
                                 title="P: Present, A: Absent, L: Late, E: Excused"
                                 onChange={e => {
                                   let inputVal = e.target.value.toUpperCase();
-                                  updateScore(student.studentNo, 'Attendance', item.col, item.row, null, null, inputVal, item.sheet);
+                                  updateScore(student.studentNo, 'Attendance', item.col, item.row, null, null, inputVal, item.sheet, item.term);
                                 }}
                               />
                             ) : (
@@ -1751,16 +1763,16 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
                   )}
                 </div>
                 <div className="tabs" style={{ marginBottom: 16 }}>
-                  {visibleTerms.map(t => <button key={t} className={`tab-btn ${activeTermTab === t ? 'active' : ''}`} onClick={() => setActiveTermTab(t)}>{t}</button>)}
+                  {visibleTerms.map(t => <button key={t} className={`tab-btn ${effectiveTermTab === t ? 'active' : ''}`} onClick={() => setActiveTermTab(t)}>{t}</button>)}
                 </div>
-                {renderStudentTermEditor(selectedStudent, activeTermTab)}
+                {renderStudentTermEditor(selectedStudent, effectiveTermTab)}
               </div>
             )
           ) : mode === 'attendance' ? (
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                 <div className="tabs">
-                  {visibleTerms.map(t => <button key={t} className={`tab-btn ${activeTermTab === t ? 'active' : ''}`} onClick={() => setActiveTermTab(t)}>{t}</button>)}
+                  {visibleTerms.map(t => <button key={t} className={`tab-btn ${effectiveTermTab === t ? 'active' : ''}`} onClick={() => setActiveTermTab(t)}>{t}</button>)}
                 </div>
               </div>
               <div className="table-wrapper" style={{ maxHeight: 'calc(100vh - 250px)' }}>
@@ -1768,15 +1780,15 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
                   <thead style={{ position: 'sticky', top: 0, zIndex: 10, background: 'white' }}>
                     <tr>
                       <th style={{ position: 'sticky', left: 0, zIndex: 11, background: 'var(--brand-50)', minWidth: 40, width: 40, padding: '8px 2px', textAlign: 'center' }}>#</th>
-                        <th style={{ position: 'sticky', left: 40, zIndex: 11, background: 'var(--brand-50)', minWidth: 220, width: 220, maxWidth: 220, padding: '8px 8px', overflow: 'hidden', textOverflow: 'ellipsis' }}>Student Name</th>
+                      <th style={{ position: 'sticky', left: 40, zIndex: 11, background: 'var(--brand-50)', minWidth: 220, width: 220, maxWidth: 220, padding: '8px 8px', overflow: 'hidden', textOverflow: 'ellipsis' }}>Student Name</th>
                       {(() => {
                         const attRecs = (students.find(s => s.attendance?.records?.length > 0))?.attendance?.records || [];
-                          const itemsArr = attRecs.filter(a => !a.term || String(a.term).includes(activeTermTab.replace('Term ', '')));
+                        const itemsArr = attRecs.filter(a => isAttTermMatch(a.term, effectiveTermTab));
                         return itemsArr.map((item, i) => (
                           <th key={i} style={{ textAlign: 'center', minWidth: 60 }}>
                             <div style={{ fontWeight: 700, color: 'var(--text-main)' }}>{!isNaN(new Date(item.date)) ? `${(new Date(item.date).getMonth() + 1).toString().padStart(2, '0')}/${new Date(item.date).getDate().toString().padStart(2, '0')}` : item.date}</div>
                             <div style={{ fontWeight: 500, color: 'var(--text-muted)', fontSize: '0.75rem', marginTop: 4 }}>
-                              {!isNaN(new Date(item.date)) ? ['Su','M','T','W','Th','F','Sa'][new Date(item.date).getDay()] : '-'}
+                              {item.dayName || (!isNaN(new Date(item.date)) ? ['Su', 'M', 'T', 'W', 'Th', 'F', 'Sa'][new Date(item.date).getDay()] : '-')}
                             </div>
                           </th>
                         ));
@@ -1790,14 +1802,14 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
                   <tbody>
                     {filtered.map((s, i) => {
                       const attRecs = s.attendance?.records || [];
-                      const items = attRecs.filter(a => !a.term || String(a.term).includes(activeTermTab.replace('Term ', '')));
-                      
+                      const items = attRecs.filter(a => isAttTermMatch(a.term, effectiveTermTab));
+
                       return (
                         <tr key={i}>
                           <td style={{ position: 'sticky', left: 0, zIndex: 5, background: 'white', color: 'var(--text-muted)', textAlign: 'center', padding: '8px 2px', minWidth: 40, width: 40 }}>{i + 1}</td>
-                            <td style={{ position: 'sticky', left: 40, zIndex: 5, background: 'white', fontWeight: 600, padding: '8px 8px', whiteSpace: 'nowrap', minWidth: 220, width: 220, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }}>{s.name}</td>
+                          <td style={{ position: 'sticky', left: 40, zIndex: 5, background: 'white', fontWeight: 600, padding: '8px 8px', whiteSpace: 'nowrap', minWidth: 220, width: 220, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }}>{s.name}</td>
                           {items.map((item, colIdx) => {
-                            const val = getScore(s.studentNo, 'Attendance', item.col, item.status);
+                            const val = getScore(s.studentNo, 'Attendance', item.col, item.status, item.sheet);
                             const changed = val !== item.status;
                             return (
                               <td key={colIdx} style={{ textAlign: 'center', padding: '4px', borderLeft: '1px solid var(--border)' }}>
@@ -1815,13 +1827,13 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
                                     color: val === 'P' ? '#065f46' : val === 'A' ? '#991b1b' : val === 'L' ? '#92400e' : val === 'E' ? '#1e40af' : 'inherit'
                                   }}
                                   maxLength="1"
-                                  disabled={isTermLocked(activeTermTab)}
+                                  disabled={isTermLocked(effectiveTermTab)}
                                   value={val || ''}
                                   title="P: Present, A: Absent, L: Late, E: Excused"
                                   onKeyDown={(e) => handleKeyDown(e, i, colIdx, filtered.length - 1, items.length - 1)}
                                   onChange={e => {
                                     let inputVal = e.target.value.toUpperCase();
-                                    updateScore(s.studentNo, 'Attendance', item.col, item.row, null, null, inputVal);
+                                    updateScore(s.studentNo, 'Attendance', item.col, item.row, null, null, inputVal, item.sheet, item.term);
                                   }}
                                 />
                               </td>
@@ -1830,7 +1842,7 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
                           {(() => {
                             let p = 0, a = 0, l = 0, e = 0;
                             items.forEach(item => {
-                              const val = getScore(s.studentNo, 'Attendance', item.col, item.status)?.toUpperCase();
+                              const val = getScore(s.studentNo, 'Attendance', item.col, item.status, item.sheet)?.toUpperCase();
                               if (val === 'P') p++;
                               if (val === 'A') a++;
                               if (val === 'L') l++;
@@ -1857,7 +1869,7 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
             <div>
               <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: 12 }}>
                 <div className="tabs">
-                  {visibleTerms.map(t => <button key={t} className={`tab-btn ${activeTermTab === t ? 'active' : ''}`} onClick={() => setActiveTermTab(t)}>{t}</button>)}
+                  {visibleTerms.map(t => <button key={t} className={`tab-btn ${effectiveTermTab === t ? 'active' : ''}`} onClick={() => setActiveTermTab(t)}>{t}</button>)}
                 </div>
                 <div className="tabs" style={{ gap: 4 }}>
                   <button className={`tab-btn ${activeComponentTab === 'summary' ? 'active' : ''}`} style={{ fontSize: '0.8125rem', padding: '4px 12px' }} onClick={() => setActiveComponentTab('summary')}>Summary</button>
@@ -1882,21 +1894,21 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
                       {activeComponentTab === 'summary' ? (
                         <>
                           <th>Student No.</th>
-                          <th>{classInfo.templateType === 'tertiary' ? 'Quizzes (20%)' : 'WW Score'}</th>
-                          <th>{classInfo.templateType === 'tertiary' ? 'PT / Lab (30%)' : 'PT Score'}</th>
-                          <th>{classInfo.templateType === 'tertiary' ? 'Major Exam (50%)' : 'Exam Score'}</th>
+                          <th>{classInfo.templateType === 'tertiary' ? `Quizzes (${wwPctLbl}%)` : 'WW Score'}</th>
+                          <th>{classInfo.templateType === 'tertiary' ? `PT / Lab (${ptPctLbl}%)` : 'PT Score'}</th>
+                          <th>{classInfo.templateType === 'tertiary' ? `Major Exam (${exPctLbl}%)` : 'Exam Score'}</th>
                           <th>Initial</th><th>Final Grade</th><th>Status</th><th className="no-print">Action</th>
                         </>
                       ) : (
                         // Component-specific headers
                         (() => {
                           let itemsArr = [];
-                          const compKey = activeComponentTab === 'ww' 
+                          const compKey = activeComponentTab === 'ww'
                             ? (classInfo.templateType === 'tertiary' ? 'quizzes' : 'writtenWorks')
                             : activeComponentTab === 'pt' ? 'performanceTasks' : 'exams';
-                          const itemsObj = students[0]?.terms?.[activeTermTab]?.[compKey] || students[0]?.terms?.[activeTermTab]?.[activeComponentTab === 'ww' ? 'writtenWorks' : 'exams'];
+                          const itemsObj = students[0]?.terms?.[effectiveTermTab]?.[compKey] || students[0]?.terms?.[effectiveTermTab]?.[activeComponentTab === 'ww' ? 'writtenWorks' : 'exams'];
                           itemsArr = Array.isArray(itemsObj) ? itemsObj : Object.values(itemsObj || {});
-                          
+
                           return itemsArr.map((item, i) => (
                             <th key={i} style={{ textAlign: 'center', minWidth: 60 }}>
                               <div style={{ fontWeight: 700, color: 'var(--text-main)' }}>{item.label}</div>
@@ -1909,25 +1921,25 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
                   </thead>
                   <tbody>
                     {filtered.map((s, i) => {
-                      const term = s.terms?.[activeTermTab];
+                      const term = s.terms?.[effectiveTermTab];
                       const summ = term?.summary;
-                      const compKey = activeComponentTab === 'ww' 
+                      const compKey = activeComponentTab === 'ww'
                         ? (classInfo.templateType === 'tertiary' ? 'quizzes' : 'writtenWorks')
                         : activeComponentTab === 'pt' ? 'performanceTasks' : 'exams';
                       const rawItems = term?.[compKey] || term?.[activeComponentTab === 'ww' ? 'writtenWorks' : 'exams'];
                       const items = Array.isArray(rawItems) ? rawItems : Object.values(rawItems || {});
-                      
+
                       return (
                         <tr key={i}>
                           <td style={{ position: 'sticky', left: 0, zIndex: 5, background: 'white', color: 'var(--text-muted)' }}>{i + 1}</td>
                           <td style={{ position: 'sticky', left: 40, zIndex: 5, background: 'white', fontWeight: 600 }}>{s.name}</td>
-                          
+
                           {activeComponentTab === 'summary' ? (
                             <>
                               <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8125rem' }}>{s.studentNo}</td>
-                              <td>{summ?.wwWS !== null ? summ?.wwWS?.toFixed(2) : '—'}</td>
-                              <td>{summ?.ptWS !== null ? summ?.ptWS?.toFixed(2) : '—'}</td>
-                              <td>{summ?.examWS !== null ? summ?.examWS?.toFixed(2) : '—'}</td>
+                              <td>{summ?.wwWS !== null && summ?.wwWS !== undefined ? summ.wwWS.toFixed(2) : '—'}</td>
+                              <td>{summ?.ptWS !== null && summ?.ptWS !== undefined ? summ.ptWS.toFixed(2) : '—'}</td>
+                              <td>{summ?.examWS !== null && summ?.examWS !== undefined ? summ.examWS.toFixed(2) : '—'}</td>
                               <td>{summ?.initialGrade ?? '—'}</td>
                               <td><GradePill grade={summ?.transmutedGrade} /></td>
                               <td><StatusBadge status={summ?.status} /></td>
@@ -1940,7 +1952,7 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
                           ) : (
                             // Component-specific editable cells
                             items.map((item, colIdx) => {
-                              const val = getScore(s.studentNo, activeTermTab, item.col, item.score);
+                              const val = getScore(s.studentNo, effectiveTermTab, item.col, item.score, item.sheet);
                               const changed = val !== item.score;
                               return (
                                 <td key={colIdx} style={{ textAlign: 'center' }}>
@@ -1951,10 +1963,10 @@ function GradeEditModal({ classInfo, onClose, initialMode = 'table' }) {
                                     data-col={colIdx}
                                     className={`score-input ${changed ? 'changed' : ''} ${val > item.hps ? 'error-cell' : ''}`}
                                     style={{ width: '80px', margin: '0 auto', textAlign: 'center' }}
-                                    disabled={isTermLocked(activeTermTab)}
+                                    disabled={isTermLocked(effectiveTermTab)}
                                     value={val ?? ''}
                                     onKeyDown={(e) => handleKeyDown(e, i, colIdx, filtered.length - 1, items.length - 1)}
-                                    onChange={e => updateScore(s.studentNo, activeTermTab, item.col, item.row, item.hps, item.label, e.target.value === '' ? null : parseFloat(e.target.value), item.sheet)}
+                                    onChange={e => updateScore(s.studentNo, effectiveTermTab, item.col, item.row, item.hps, item.label, e.target.value === '' ? null : parseFloat(e.target.value), item.sheet)}
                                   />
                                 </td>
                               );
@@ -1983,8 +1995,10 @@ function ClassDetailPage({ classInfo, onBack }) {
   const [settingsTab, setSettingsTab] = useState('visibility');
   const [activeView, setActiveView] = useState('Grades');
   const [search, setSearch] = useState('');
-  const [activeAttTerm, setActiveAttTerm] = useState('Term 1');
+  const [activeAttTerm, setActiveAttTerm] = useState(classInfo.templateType === 'tertiary' ? 'PRELIMS' : 'Term 1');
   const [uploadLoading, setUploadLoading] = useState(false);
+  const [termLocks, setTermLocks] = useState({});
+  const reuploadRef = useRef(null);
   const [syncModalOpen, setSyncModalOpen] = useState(false);
   const [syncMode, setSyncMode] = useState('push'); // 'push' | 'pull'
   const [syncAuthorized, setSyncAuthorized] = useState(false);
@@ -2059,7 +2073,12 @@ function ClassDetailPage({ classInfo, onBack }) {
       .then(r => setClassData(r.data))
       .catch(() => toast.error('Failed to load class.'))
       .finally(() => setLoading(false));
+    api.get('/settings/public')
+      .then(r => setTermLocks(r.data.termLocks || {}))
+      .catch(() => { });
   }, [classInfo.fileName]);
+
+  const isTermLocked = (term) => typeof termLocks[term] === 'object' ? termLocks[term]?.[classInfo.fileName] : termLocks[term];
 
   const handleReupload = async (file) => {
     setUploadLoading(true);
@@ -2085,7 +2104,7 @@ function ClassDetailPage({ classInfo, onBack }) {
       document.body.appendChild(link);
       link.click();
       link.parentNode.removeChild(link);
-    } catch (err) {
+    } catch {
       toast.error('Download failed.');
     }
   };
@@ -2093,14 +2112,17 @@ function ClassDetailPage({ classInfo, onBack }) {
   if (loading) return <div style={{ display: 'flex', justifyContent: 'center', padding: 64 }}><LoadingSpinner size="lg" /></div>;
   const students = classData?.students || [];
   const filtered = students.filter(s => s.name.toLowerCase().includes(search.toLowerCase()) || s.studentNo.includes(search));
-  const termNames = students.length > 0 ? Object.keys(students[0].terms || {}) : ['Term 1', 'Term 2', 'Term 3'];
+  const termNames = students.length > 0
+    ? Object.keys(students[0].terms || {})
+    : (classInfo.templateType === 'tertiary' ? ['PRELIMS', 'MIDTERM', 'PRE-FINALS', 'FINALS'] : ['Term 1', 'Term 2', 'Term 3']);
   const visibleTerms = termNames;
+  const effectiveAttTerm = visibleTerms.includes(activeAttTerm) ? activeAttTerm : visibleTerms[0];
 
   const handleCloseEditMode = () => {
     setEditMode(false);
     api.get(`/teacher/class/${encodeURIComponent(classInfo.fileName)}`)
       .then(r => setClassData(r.data))
-      .catch(() => {});
+      .catch(() => { });
   };
 
   return (
@@ -2232,22 +2254,13 @@ function ClassDetailPage({ classInfo, onBack }) {
             />
             <DropdownDivider />
             <DropdownHeader>Spreadsheet Sync</DropdownHeader>
-            <label className="dropdown-item-label" style={{ cursor: 'pointer' }}>
-              <div className="dropdown-item-icon"><Upload size={15} /></div>
-              <div className="dropdown-item-content">
-                <div className="dropdown-item-title">Re-upload Grades</div>
-                <div className="dropdown-item-sub">Upload updated .xlsx spreadsheet</div>
-              </div>
-              <input
-                type="file"
-                accept=".xlsx"
-                style={{ display: 'none' }}
-                onChange={e => {
-                  const f = e.target.files[0];
-                  if (f) handleReupload(f);
-                }}
-              />
-            </label>
+            <DropdownItem
+              icon={uploadLoading ? <LoadingSpinner size="sm" /> : <Upload size={15} />}
+              title={uploadLoading ? 'Uploading...' : 'Re-upload Grades'}
+              subtitle="Upload updated .xlsx spreadsheet"
+              disabled={uploadLoading}
+              onClick={() => reuploadRef.current?.click()}
+            />
             <DropdownDivider />
             <DropdownHeader>Cloud Integration</DropdownHeader>
             <DropdownItem
@@ -2281,6 +2294,17 @@ function ClassDetailPage({ classInfo, onBack }) {
               />
             )}
           </DropdownMenu>
+          <input
+            ref={reuploadRef}
+            type="file"
+            accept=".xlsx"
+            style={{ display: 'none' }}
+            onChange={e => {
+              const f = e.target.files?.[0];
+              if (f) handleReupload(f);
+              e.target.value = '';
+            }}
+          />
         </div>
       </div>
 
@@ -2290,17 +2314,17 @@ function ClassDetailPage({ classInfo, onBack }) {
             <h3 style={{ fontSize: '1rem', fontWeight: 700, margin: 0 }}>Student {activeView}</h3>
             <span className="badge badge-neutral" style={{ fontSize: '0.75rem', fontWeight: 600 }}>{students.length} students</span>
           </div>
-          
+
           <div style={{ display: 'flex', gap: 12, alignItems: 'center', flexWrap: 'wrap' }}>
             <div className="segmented-control">
-              <button 
+              <button
                 type="button"
                 className={`segmented-btn ${activeView === 'Grades' ? 'active' : ''}`}
                 onClick={() => setActiveView('Grades')}
               >
                 Grades
               </button>
-              <button 
+              <button
                 type="button"
                 className={`segmented-btn ${activeView === 'Attendance' ? 'active' : ''}`}
                 onClick={() => setActiveView('Attendance')}
@@ -2377,14 +2401,14 @@ function ClassDetailPage({ classInfo, onBack }) {
 
         {activeView === 'Attendance' && (
           <>
-          <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-color)', display: 'flex', gap: 10, alignItems: 'center', background: '#f8fafc' }}>
+            <div style={{ padding: '12px 16px', borderBottom: '1px solid var(--border-color)', display: 'flex', gap: 10, alignItems: 'center', background: '#f8fafc' }}>
               <span style={{ fontSize: '0.875rem', fontWeight: 600, color: 'var(--text-main)' }}>Select Term:</span>
               <div className="tabs" style={{ gap: 4 }}>
                 {visibleTerms.map(t => (
-                  <button 
-                    key={t} 
-                    className={`tab-btn ${activeAttTerm === t ? 'active' : ''}`} 
-                    style={{ fontSize: '0.8125rem', padding: '4px 12px' }} 
+                  <button
+                    key={t}
+                    className={`tab-btn ${effectiveAttTerm === t ? 'active' : ''}`}
+                    style={{ fontSize: '0.8125rem', padding: '4px 12px' }}
                     onClick={() => setActiveAttTerm(t)}
                   >
                     {t}
@@ -2394,82 +2418,82 @@ function ClassDetailPage({ classInfo, onBack }) {
             </div>
             <div className="table-wrapper" style={{ borderRadius: 0, maxHeight: '500px', overflowX: 'auto', maxWidth: '100%', width: '100%', minWidth: 0 }}>
               <table className="data-table">
-              <thead style={{ position: 'sticky', top: 0, zIndex: 10, background: 'white' }}>
-                <tr>
-                  <th style={{ position: 'sticky', left: 0, zIndex: 11, background: 'var(--brand-50)', minWidth: 40, width: 40, padding: '8px 2px', textAlign: 'center' }}>#</th>
-                        <th style={{ position: 'sticky', left: 40, zIndex: 11, background: 'var(--brand-50)', minWidth: 220, width: 220, maxWidth: 220, padding: '8px 8px', overflow: 'hidden', textOverflow: 'ellipsis' }}>Student Name</th>
-                  {(() => {
-                    const attRecs = (filtered.find(s => s.attendance?.records?.length > 0))?.attendance?.records || [];
-                      const itemsArr = attRecs.filter(a => !a.term || a.term === activeAttTerm || String(a.term).includes(activeAttTerm.replace('Term ', '')));
-                    return itemsArr.map((item, i) => (
-                      <th key={i} style={{ textAlign: 'center', minWidth: 50, padding: '8px 4px' }}>
-                        <div style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.75rem' }}>{!isNaN(new Date(item.date)) ? `${(new Date(item.date).getMonth() + 1).toString().padStart(2, '0')}/${new Date(item.date).getDate().toString().padStart(2, '0')}` : item.date}</div>
-                        <div style={{ fontWeight: 500, color: 'var(--text-muted)', fontSize: '0.65rem', marginTop: 4 }}>
-                          {!isNaN(new Date(item.date)) ? ['Su','M','T','W','Th','F','Sa'][new Date(item.date).getDay()] : '-'}
-                        </div>
-                      </th>
-                    ));
-                  })()}
-                  <th style={{ position: 'sticky', right: 120, zIndex: 11, textAlign: 'center', minWidth: 40, width: 40, background: 'var(--brand-50)', borderLeft: '2px solid var(--border)', boxShadow: '-2px 0 5px rgba(0,0,0,0.05)' }} title="Total Present">P</th>
-                  <th style={{ position: 'sticky', right: 80, zIndex: 11, textAlign: 'center', minWidth: 40, width: 40, background: 'var(--brand-50)' }} title="Total Absent">A</th>
-                  <th style={{ position: 'sticky', right: 40, zIndex: 11, textAlign: 'center', minWidth: 40, width: 40, background: 'var(--brand-50)' }} title="Total Late">L</th>
-                  <th style={{ position: 'sticky', right: 0, zIndex: 11, textAlign: 'center', minWidth: 40, width: 40, background: 'var(--brand-50)' }} title="Total Excused">E</th>
-                </tr>
-              </thead>
-              <tbody>
-                {filtered.map((s, i) => {
-                  const attRecs = s.attendance?.records || [];
-                  const items = attRecs.filter(a => !a.term || a.term === activeAttTerm || String(a.term).includes(activeAttTerm.replace('Term ', '')));
-                  
-                  return (
-                    <tr key={i}>
-                      <td style={{ position: 'sticky', left: 0, zIndex: 5, background: 'white', color: 'var(--text-muted)', textAlign: 'center', padding: '8px 2px', minWidth: 40, width: 40 }}>{i + 1}</td>
-                            <td style={{ position: 'sticky', left: 40, zIndex: 5, background: 'white', fontWeight: 600, padding: '8px 8px', whiteSpace: 'nowrap', minWidth: 220, width: 220, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }}>{s.name}</td>
-                      {items.map((item, colIdx) => {
-                        let bg = 'transparent';
-                        let color = 'var(--text-muted)';
-                        if (item.status === 'P') { bg = '#d1fae5'; color = '#065f46'; }
-                        else if (item.status === 'A') { bg = '#fee2e2'; color = '#991b1b'; }
-                        else if (item.status === 'L') { bg = '#fef3c7'; color = '#92400e'; }
-                        else if (item.status === 'E') { bg = '#dbeafe'; color = '#1e40af'; }
-                        
-                        return (
-                          <td key={colIdx} style={{ textAlign: 'center', padding: '4px 8px', borderLeft: '1px dashed var(--border)' }}>
-                            <div style={{
+                <thead style={{ position: 'sticky', top: 0, zIndex: 10, background: 'white' }}>
+                  <tr>
+                    <th style={{ position: 'sticky', left: 0, zIndex: 11, background: 'var(--brand-50)', minWidth: 40, width: 40, padding: '8px 2px', textAlign: 'center' }}>#</th>
+                    <th style={{ position: 'sticky', left: 40, zIndex: 11, background: 'var(--brand-50)', minWidth: 220, width: 220, maxWidth: 220, padding: '8px 8px', overflow: 'hidden', textOverflow: 'ellipsis' }}>Student Name</th>
+                    {(() => {
+                      const attRecs = (filtered.find(s => s.attendance?.records?.length > 0))?.attendance?.records || [];
+                      const itemsArr = attRecs.filter(a => isAttTermMatch(a.term, effectiveAttTerm));
+                      return itemsArr.map((item, i) => (
+                        <th key={i} style={{ textAlign: 'center', minWidth: 50, padding: '8px 4px' }}>
+                          <div style={{ fontWeight: 700, color: 'var(--text-main)', fontSize: '0.75rem' }}>{!isNaN(new Date(item.date)) ? `${(new Date(item.date).getMonth() + 1).toString().padStart(2, '0')}/${new Date(item.date).getDate().toString().padStart(2, '0')}` : item.date}</div>
+                          <div style={{ fontWeight: 500, color: 'var(--text-muted)', fontSize: '0.65rem', marginTop: 4 }}>
+                            {item.dayName || (!isNaN(new Date(item.date)) ? ['Su', 'M', 'T', 'W', 'Th', 'F', 'Sa'][new Date(item.date).getDay()] : '-')}
+                          </div>
+                        </th>
+                      ));
+                    })()}
+                    <th style={{ position: 'sticky', right: 120, zIndex: 11, textAlign: 'center', minWidth: 40, width: 40, background: 'var(--brand-50)', borderLeft: '2px solid var(--border)', boxShadow: '-2px 0 5px rgba(0,0,0,0.05)' }} title="Total Present">P</th>
+                    <th style={{ position: 'sticky', right: 80, zIndex: 11, textAlign: 'center', minWidth: 40, width: 40, background: 'var(--brand-50)' }} title="Total Absent">A</th>
+                    <th style={{ position: 'sticky', right: 40, zIndex: 11, textAlign: 'center', minWidth: 40, width: 40, background: 'var(--brand-50)' }} title="Total Late">L</th>
+                    <th style={{ position: 'sticky', right: 0, zIndex: 11, textAlign: 'center', minWidth: 40, width: 40, background: 'var(--brand-50)' }} title="Total Excused">E</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {filtered.map((s, i) => {
+                    const attRecs = s.attendance?.records || [];
+                    const items = attRecs.filter(a => isAttTermMatch(a.term, effectiveAttTerm));
+
+                    return (
+                      <tr key={i}>
+                        <td style={{ position: 'sticky', left: 0, zIndex: 5, background: 'white', color: 'var(--text-muted)', textAlign: 'center', padding: '8px 2px', minWidth: 40, width: 40 }}>{i + 1}</td>
+                        <td style={{ position: 'sticky', left: 40, zIndex: 5, background: 'white', fontWeight: 600, padding: '8px 8px', whiteSpace: 'nowrap', minWidth: 220, width: 220, maxWidth: 220, overflow: 'hidden', textOverflow: 'ellipsis' }}>{s.name}</td>
+                        {items.map((item, colIdx) => {
+                          let bg = 'transparent';
+                          let color = 'var(--text-muted)';
+                          if (item.status === 'P') { bg = '#d1fae5'; color = '#065f46'; }
+                          else if (item.status === 'A') { bg = '#fee2e2'; color = '#991b1b'; }
+                          else if (item.status === 'L') { bg = '#fef3c7'; color = '#92400e'; }
+                          else if (item.status === 'E') { bg = '#dbeafe'; color = '#1e40af'; }
+
+                          return (
+                            <td key={colIdx} style={{ textAlign: 'center', padding: '4px 8px', borderLeft: '1px dashed var(--border)' }}>
+                              <div style={{
                                 width: 24, height: 24, margin: '0 auto',
                                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                                 borderRadius: 6, background: bg, color: color,
                                 fontWeight: item.status ? 700 : 400, fontSize: '0.75rem'
-                            }}>
-                              {item.status || '—'}
-                            </div>
-                          </td>
-                        );
-                      })}
-                      {(() => {
-                        let p = 0, a = 0, l = 0, e = 0;
-                        items.forEach(item => {
-                          const val = item.status?.toUpperCase();
-                          if (val === 'P') p++;
-                          if (val === 'A') a++;
-                          if (val === 'L') l++;
-                          if (val === 'E') e++;
-                        });
-                        return (
-                          <>
-                            <td style={{ position: 'sticky', right: 120, zIndex: 5, background: 'white', textAlign: 'center', fontWeight: 600, borderLeft: '2px solid var(--border)', boxShadow: '-2px 0 5px rgba(0,0,0,0.05)' }}>{p > 0 ? p : '-'}</td>
-                            <td style={{ position: 'sticky', right: 80, zIndex: 5, background: 'white', textAlign: 'center', fontWeight: 600, color: 'var(--danger)' }}>{a > 0 ? a : '-'}</td>
-                            <td style={{ position: 'sticky', right: 40, zIndex: 5, background: 'white', textAlign: 'center', fontWeight: 600, color: 'var(--warning)' }}>{l > 0 ? l : '-'}</td>
-                            <td style={{ position: 'sticky', right: 0, zIndex: 5, background: 'white', textAlign: 'center', fontWeight: 600, color: 'var(--info)' }}>{e > 0 ? e : '-'}</td>
-                          </>
-                        );
-                      })()}
-                    </tr>
-                  );
-                })}
-              </tbody>
-            </table>
-          </div>
+                              }}>
+                                {item.status || '—'}
+                              </div>
+                            </td>
+                          );
+                        })}
+                        {(() => {
+                          let p = 0, a = 0, l = 0, e = 0;
+                          items.forEach(item => {
+                            const val = item.status?.toUpperCase();
+                            if (val === 'P') p++;
+                            if (val === 'A') a++;
+                            if (val === 'L') l++;
+                            if (val === 'E') e++;
+                          });
+                          return (
+                            <>
+                              <td style={{ position: 'sticky', right: 120, zIndex: 5, background: 'white', textAlign: 'center', fontWeight: 600, borderLeft: '2px solid var(--border)', boxShadow: '-2px 0 5px rgba(0,0,0,0.05)' }}>{p > 0 ? p : '-'}</td>
+                              <td style={{ position: 'sticky', right: 80, zIndex: 5, background: 'white', textAlign: 'center', fontWeight: 600, color: 'var(--danger)' }}>{a > 0 ? a : '-'}</td>
+                              <td style={{ position: 'sticky', right: 40, zIndex: 5, background: 'white', textAlign: 'center', fontWeight: 600, color: 'var(--warning)' }}>{l > 0 ? l : '-'}</td>
+                              <td style={{ position: 'sticky', right: 0, zIndex: 5, background: 'white', textAlign: 'center', fontWeight: 600, color: 'var(--info)' }}>{e > 0 ? e : '-'}</td>
+                            </>
+                          );
+                        })()}
+                      </tr>
+                    );
+                  })}
+                </tbody>
+              </table>
+            </div>
           </>
         )}
       </div>
@@ -2488,14 +2512,14 @@ function ClassDetailPage({ classInfo, onBack }) {
       >
         <ClassConfigModal
           classInfo={classInfo}
-          isTermLocked={() => false}
+          isTermLocked={isTermLocked}
           settings={classData?.settings || {}}
           initialTab={settingsTab}
           onClose={() => setSettingsOpen(false)}
           onSaved={() => {
             api.get(`/teacher/class/${encodeURIComponent(classInfo.fileName)}`)
               .then(r => setClassData(r.data))
-              .catch(() => {});
+              .catch(() => { });
           }}
           initialMode={activeView === 'Attendance' ? 'attendance' : 'table'}
         />
@@ -2699,6 +2723,22 @@ function TemplatesPage() {
     api.get('/teacher/templates').then(r => setTemplates(r.data.templates || [])).catch(() => toast.error('Failed to load templates.')).finally(() => setLoading(false));
   }, []);
 
+  const handleDownloadTemplate = async (name) => {
+    try {
+      const response = await api.get(`/teacher/download-template/${encodeURIComponent(name)}`, { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', name);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      toast.error('Failed to download template.');
+    }
+  };
+
   if (loading) return <div style={{ display: 'flex', justifyContent: 'center', padding: 64 }}><LoadingSpinner size="lg" /></div>;
 
   return (
@@ -2716,9 +2756,9 @@ function TemplatesPage() {
                   {(t.size / 1024).toFixed(1)} KB • Last updated: {t.lastModified ? new Date(t.lastModified).toLocaleDateString() : '—'}
                 </p>
               </div>
-              <a className="btn btn-secondary btn-sm" href={`/api/teacher/download-template/${encodeURIComponent(t.name)}`} download>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleDownloadTemplate(t.name)}>
                 <Download size={14} /> Download
-              </a>
+              </button>
             </div>
           ))}
         </div>
@@ -2731,16 +2771,11 @@ function TemplatesPage() {
 function SubjectGrades({ subject }) {
   const termNames = Object.keys(subject.terms || {});
   const [activeTab, setActiveTab] = useState(termNames.length > 0 ? termNames[0] : 'Term 1');
-
-  useEffect(() => {
-    if (termNames.length > 0 && !termNames.includes(activeTab)) {
-      setActiveTab(termNames[0]);
-    }
-  }, [termNames, activeTab]);
+  const effectiveTab = termNames.includes(activeTab) ? activeTab : (termNames[0] || '');
 
   if (termNames.length === 0) return <div className="empty-state"><p className="empty-desc">No grade data available for this subject yet.</p></div>;
 
-  const term = subject.terms[activeTab];
+  const term = subject.terms[effectiveTab];
   if (!term) return null;
 
   const formatShortDate = (dateStr) => {
@@ -2755,9 +2790,10 @@ function SubjectGrades({ subject }) {
 
   const renderScoreTable = (items, label) => {
     if (!items || items.length === 0) return <p style={{ color: 'var(--text-muted)', fontSize: '0.875rem', fontStyle: 'italic' }}>No {label} recorded.</p>;
-    
+
     const hasWeights = items.some(i => typeof i.weight === 'number');
     const total = items.reduce((s, i) => s + (i.hps || 0), 0);
+    const hasAnyScored = items.some(i => i.score !== null && i.score !== undefined && i.score !== '');
     const scored = items.reduce((s, i) => s + (i.score !== null && i.score !== undefined && i.score !== '' ? Number(i.score) : 0), 0);
 
     let finalPct = 0;
@@ -2788,7 +2824,8 @@ function SubjectGrades({ subject }) {
             </thead>
             <tbody>
               {items.map((item, i) => {
-                const pct = item.hps > 0 && item.score !== null && item.score !== '' ? Math.round((Number(item.score) / item.hps) * 100) : null;
+                const hasScore = item.score !== null && item.score !== undefined && item.score !== '';
+                const pct = item.hps > 0 && hasScore ? Math.round((Number(item.score) / item.hps) * 100) : null;
                 return (
                   <tr key={i}>
                     <td style={{ fontWeight: 500 }}>{item.label}</td>
@@ -2796,7 +2833,7 @@ function SubjectGrades({ subject }) {
                       <span className="date-desktop">{item.date || '—'}</span>
                       <span className="date-mobile">{formatShortDate(item.date)}</span>
                     </td>
-                    <td><span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{item.score ?? '—'}</span></td>
+                    <td><span style={{ fontFamily: 'var(--font-mono)', fontWeight: 600 }}>{hasScore ? item.score : '—'}</span></td>
                     <td style={{ color: 'var(--text-muted)' }}>{item.hps}</td>
                     {hasWeights && <td style={{ color: 'var(--text-muted)' }}>{typeof item.weight === 'number' ? `${Math.round(item.weight * 100)}%` : '—'}</td>}
                     <td>{pct !== null ? <span className={`badge ${pct >= 75 ? 'badge-success' : pct >= 50 ? 'badge-warning' : 'badge-error'}`}>{pct}%</span> : '—'}</td>
@@ -2808,7 +2845,7 @@ function SubjectGrades({ subject }) {
                 <td><span style={{ fontFamily: 'var(--font-mono)', fontWeight: 700 }}>{hasWeights ? '—' : scored}</span></td>
                 <td>{hasWeights ? '—' : total}</td>
                 {hasWeights && <td><strong>100%</strong></td>}
-                <td>{finalPct > 0 ? <span className="badge badge-brand">{Math.round(finalPct)}%</span> : '—'}</td>
+                <td>{hasAnyScored ? <span className="badge badge-brand">{Math.round(finalPct)}%</span> : '—'}</td>
               </tr>
             </tbody>
           </table>
@@ -2820,9 +2857,9 @@ function SubjectGrades({ subject }) {
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 20 }}>
       {/* Term Tabs */}
-            <div className="tabs">
+      <div className="tabs">
         {termNames.map(t => (
-          <button key={t} className={`tab-btn ${activeTab === t ? 'active' : ''}`} onClick={() => setActiveTab(t)}>{t}</button>
+          <button key={t} className={`tab-btn ${effectiveTab === t ? 'active' : ''}`} onClick={() => setActiveTab(t)}>{t}</button>
         ))}
       </div>
 
@@ -2834,16 +2871,19 @@ function SubjectGrades({ subject }) {
               const hasInitial = term.summary?.initialGrade !== undefined && term.summary?.initialGrade !== null && String(term.summary.initialGrade).trim() !== '';
               const fallbackInitial = ((term.summary?.wwWS || 0) + (term.summary?.ptWS || 0) + (term.summary?.examWS || 0));
               const hasAnyWS = (term.summary?.wwWS !== null && term.summary?.wwWS !== undefined) ||
-                               (term.summary?.ptWS !== null && term.summary?.ptWS !== undefined) ||
-                               (term.summary?.examWS !== null && term.summary?.examWS !== undefined);
+                (term.summary?.ptWS !== null && term.summary?.ptWS !== undefined) ||
+                (term.summary?.examWS !== null && term.summary?.examWS !== undefined);
               const displayInitial = hasInitial ? term.summary.initialGrade : (hasAnyWS ? fallbackInitial : null);
+              const wwPct = Math.round((subject.info?.weights?.writtenOral ?? 0.2) * 100);
+              const ptPct = Math.round((subject.info?.weights?.performanceTask ?? 0.3) * 100);
+              const exPct = Math.round((subject.info?.weights?.termExam ?? 0.5) * 100);
 
               return (
                 <div className="grid-5">
                   {[
-                    { label: 'Quizzes (20% Wt)', value: term.summary?.wwWS !== null && term.summary?.wwWS !== undefined ? `${Number(term.summary.wwWS).toFixed(2)}` : '—', icon: '📝' },
-                    { label: 'PT / Lab (30% Wt)', value: term.summary?.ptWS !== null && term.summary?.ptWS !== undefined ? `${Number(term.summary.ptWS).toFixed(2)}` : '—', icon: '🎯' },
-                    { label: 'Major Exam (50% Wt)', value: term.summary?.examWS !== null && term.summary?.examWS !== undefined ? `${Number(term.summary.examWS).toFixed(2)}` : '—', icon: '📋' },
+                    { label: `Quizzes (${wwPct}% Wt)`, value: term.summary?.wwWS !== null && term.summary?.wwWS !== undefined ? `${Number(term.summary.wwWS).toFixed(2)}` : '—', icon: '📝' },
+                    { label: `PT / Lab (${ptPct}% Wt)`, value: term.summary?.ptWS !== null && term.summary?.ptWS !== undefined ? `${Number(term.summary.ptWS).toFixed(2)}` : '—', icon: '🎯' },
+                    { label: `Major Exam (${exPct}% Wt)`, value: term.summary?.examWS !== null && term.summary?.examWS !== undefined ? `${Number(term.summary.examWS).toFixed(2)}` : '—', icon: '📋' },
                     { label: 'Initial Grade', value: displayInitial !== null && displayInitial !== undefined ? `${Number(displayInitial).toFixed(2)}` : '—', icon: '📊', isInitial: true },
                     { label: 'Term Rating (EQV)', value: term.summary?.transmutedGrade ?? '—', icon: '🏆', isGrade: true },
                   ].map((s, i) => (
@@ -2882,7 +2922,7 @@ function SubjectGrades({ subject }) {
             (() => {
               const statStr = String(term.summary.status).toLowerCase();
               const hasGrade = term.summary.transmutedGrade !== null && term.summary.transmutedGrade !== undefined && term.summary.transmutedGrade !== '';
-              
+
               if (!hasGrade || statStr.includes('hidden') || statStr.includes('progress') || statStr.includes('tba')) {
                 return (
                   <div className="status-banner" style={{ padding: '12px 18px', borderRadius: 12, background: 'var(--brand-50)', border: '1px solid var(--brand-100)', display: 'flex', alignItems: 'center', gap: 12, boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
@@ -2897,7 +2937,7 @@ function SubjectGrades({ subject }) {
               }
 
               const isPassed = statStr.includes('pass');
-              
+
               return (
                 <div className="status-banner" style={{ padding: '12px 18px', borderRadius: 12, background: isPassed ? '#ecfdf5' : '#fef2f2', border: `1px solid ${isPassed ? '#a7f3d0' : '#fecaca'}`, display: 'flex', alignItems: 'center', gap: 12, boxShadow: '0 2px 8px rgba(0,0,0,0.02)' }}>
                   <div style={{ background: isPassed ? '#d1fae5' : '#fee2e2', padding: 6, borderRadius: '50%', display: 'flex' }}>
@@ -2951,6 +2991,7 @@ function StudentsOverview() {
   const [detailsLoading, setDetailsLoading] = useState(false);
   const [details, setDetails] = useState(null);
   const [selectedSubject, setSelectedSubject] = useState(null);
+  const [showAllStudents, setShowAllStudents] = useState(false);
 
   useEffect(() => {
     api.get('/teacher/students')
@@ -2987,28 +3028,38 @@ function StudentsOverview() {
           </div>
         </div>
         {loading ? <div style={{ padding: 24, display: 'flex', justifyContent: 'center' }}><LoadingSpinner /></div> : (
-          <div style={{ maxHeight: 400, overflow: 'auto' }}>
-            <table className="data-table">
-              <thead><tr><th>Name</th><th>Student No.</th><th>Status</th><th>Subjects Handled</th><th className="no-print">Action</th></tr></thead>
-              <tbody>
-                {filtered.slice(0, 50).map((s, i) => (
-                  <tr key={i}>
-                    <td style={{ fontWeight: 500 }}>{s.name}</td>
-                    <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8125rem' }}>{s.studentNo}</td>
-                    <td><span className={`badge ${s.status === 'suspended' ? 'badge-error' : 'badge-success'}`}>{s.status || 'active'}</span></td>
-                    <td><span className="badge badge-neutral">{s.subjectCount}</span></td>
-                    <td>
-                      <div style={{ display: 'flex', gap: 4 }}>
-                      <button className="btn btn-ghost btn-sm" onClick={() => handleSelectStudent(s.studentNo)} title="View">
-                        <Eye size={13} />
-                      </button>
-                      </div>
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+          <>
+            <div style={{ maxHeight: 400, overflow: 'auto' }}>
+              <table className="data-table">
+                <thead><tr><th>Name</th><th>Student No.</th><th>Status</th><th>Subjects Handled</th><th className="no-print">Action</th></tr></thead>
+                <tbody>
+                  {(showAllStudents ? filtered : filtered.slice(0, 50)).map((s, i) => (
+                    <tr key={i}>
+                      <td style={{ fontWeight: 500 }}>{s.name}</td>
+                      <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8125rem' }}>{s.studentNo}</td>
+                      <td><span className={`badge ${s.status === 'suspended' ? 'badge-error' : 'badge-success'}`}>{s.status || 'active'}</span></td>
+                      <td><span className="badge badge-neutral">{s.subjectCount}</span></td>
+                      <td>
+                        <div style={{ display: 'flex', gap: 4 }}>
+                          <button className="btn btn-ghost btn-sm" onClick={() => handleSelectStudent(s.studentNo)} title="View">
+                            <Eye size={13} />
+                          </button>
+                        </div>
+                      </td>
+                    </tr>
+                  ))}
+                </tbody>
+              </table>
+            </div>
+            {filtered.length > 50 && (
+              <div style={{ padding: '10px 16px', borderTop: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.8125rem', color: 'var(--text-muted)' }}>
+                <span>Showing {showAllStudents ? filtered.length : Math.min(50, filtered.length)} of {filtered.length} students</span>
+                <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowAllStudents(v => !v)}>
+                  {showAllStudents ? 'Show First 50' : `Show All ${filtered.length}`}
+                </button>
+              </div>
+            )}
+          </>
         )}
       </div>
 
@@ -3151,7 +3202,6 @@ function StudentsOverview() {
 export default function TeacherDashboard() {
   const navigate = useNavigate();
   const location = useLocation();
-  const { user } = useAuth();
   const [selectedClass, setSelectedClass] = useState(null);
   const page = location.pathname.replace('/teacher', '').replace('/', '') || 'classes';
 
@@ -3189,7 +3239,8 @@ export default function TeacherDashboard() {
             <TemplatesPage />
           </>
         } />
+        <Route path="*" element={<Navigate to="/teacher" replace />} />
       </Routes>
     </AppLayout>
   );
-}
+}

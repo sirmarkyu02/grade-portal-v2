@@ -4,7 +4,6 @@ import { Eye, EyeOff, GraduationCap, BookOpen, Users, Award, Lock, User } from '
 import { useAuth } from '../App';
 import { UiInlineSwitcher } from '../components/UiSwitcher';
 import api from '../api';
-import toast from 'react-hot-toast';
 
 export default function LoginPage() {
   const { login, role } = useAuth();

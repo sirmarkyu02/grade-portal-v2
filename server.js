@@ -49,6 +49,9 @@ Cell.prototype.toXml = function() {
 const app = express();
 const PORT = 3001;
 
+const DEFAULT_CLOUD_URL = 'http://16.59.47.134';
+const DEFAULT_SYNC_SECRET = 'gradeportal-secure-cloud-sync-key-2026';
+
 
 // ─── Directory Paths ────────────────────────────────────────────────────────
 const ROOT = __dirname;
@@ -57,6 +60,7 @@ const GRADES_HISTORY_DIR = path.join(ROOT, 'Grades_History');
 const TEMPLATES_DIR = path.join(ROOT, 'Templates');
 const TEMPLATES_HISTORY_DIR = path.join(ROOT, 'Templates_History');
 const PHOTOS_DIR = path.join(ROOT, 'uploads', 'photos');
+const TMP_UPLOAD_DIR = path.join(ROOT, 'uploads', 'tmp');
 
 const SETTINGS_FILE = path.join(ROOT, 'settings.json');
 const TEACHERS_FILE = path.join(ROOT, 'teachers.json');
@@ -69,7 +73,7 @@ const ACTIVITY_LOGS_FILE = path.join(ROOT, 'activity_logs.json');
 const DELETION_REQUESTS_FILE = path.join(ROOT, 'deletion_requests.json');
 
 // Ensure directories exist
-[GRADES_DIR, GRADES_HISTORY_DIR, TEMPLATES_DIR, TEMPLATES_HISTORY_DIR, PHOTOS_DIR].forEach(d => {
+[GRADES_DIR, GRADES_HISTORY_DIR, TEMPLATES_DIR, TEMPLATES_HISTORY_DIR, PHOTOS_DIR, TMP_UPLOAD_DIR].forEach(d => {
   if (!fs.existsSync(d)) fs.mkdirSync(d, { recursive: true });
 });
 
@@ -90,6 +94,7 @@ let sessions = {};
 let accountStatusConfig = {};
 let activityLogs = [];
 let deletionRequests = [];
+let classMetaByFile = {};
 let lastSync = null;
 
 // ─── File Loaders ────────────────────────────────────────────────────────────
@@ -110,7 +115,7 @@ function saveJSON(filePath, data) {
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
 }
 
-function reloadAll() {
+function reloadConfigFiles() {
   settingsConfig = loadJSON(SETTINGS_FILE, {
     adminPassword: 'admin123', portalName: 'Student Grade Portal', schoolName: '',
     visibleTerms: { 'Term 1': true, 'Term 2': true, 'Term 3': true },
@@ -129,18 +134,22 @@ function reloadAll() {
   passwordsConfig = loadJSON(PASSWORDS_FILE);
   studentProfilesConfig = loadJSON(STUDENT_PROFILES_FILE);
   classSettingsConfig = loadJSON(CLASS_SETTINGS_FILE);
-  sessions = loadJSON(SESSIONS_FILE);
   accountStatusConfig = loadJSON(ACCOUNT_STATUS_FILE);
-  activityLogs = loadJSON(ACTIVITY_LOGS_FILE, []);
   deletionRequests = loadJSON(DELETION_REQUESTS_FILE, []);
+}
+
+function reloadAll() {
+  reloadConfigFiles();
+  sessions = loadJSON(SESSIONS_FILE);
+  activityLogs = loadJSON(ACTIVITY_LOGS_FILE, []);
 }
 
 reloadAll();
 
-// Watch config files
+// Watch config files without clobbering in-memory session activity
 [SETTINGS_FILE, TEACHERS_FILE, PASSWORDS_FILE, STUDENT_PROFILES_FILE, CLASS_SETTINGS_FILE, ACCOUNT_STATUS_FILE, DELETION_REQUESTS_FILE].forEach(f => {
   chokidar.watch(f, { persistent: true, ignoreInitial: true, awaitWriteFinish: { stabilityThreshold: 500 } })
-    .on('change', () => reloadAll());
+    .on('change', () => reloadConfigFiles());
 });
 
 // ─── Session Management & Device Parsing ──────────────────────────────────────
@@ -263,11 +272,20 @@ function requireAuth(roles = []) {
 }
 
 // ─── Excel Parsing Helpers ──────────────────────────────────────────────────
+function isSafeFilename(filename) {
+  if (!filename || typeof filename !== 'string') return false;
+  return !filename.includes('..') && !filename.includes('/') && !filename.includes('\\') && !filename.includes('\0');
+}
+
+function isNumericScore(v) {
+  return v !== null && v !== undefined && v !== '' && typeof v !== 'boolean' && !isNaN(Number(v));
+}
+
 function excelDateToString(serial) {
   if (!serial || typeof serial !== 'number' || serial < 1000) return serial;
   const epoch = new Date(Date.UTC(1899, 11, 30));
   const d = new Date(epoch.getTime() + serial * 86400000);
-  return d.toLocaleDateString('en-PH', { year: 'numeric', month: 'short', day: 'numeric' });
+  return d.toLocaleDateString('en-PH', { timeZone: 'UTC', year: 'numeric', month: 'short', day: 'numeric' });
 }
 
 function round2(v) {
@@ -279,8 +297,7 @@ function cellVal(ws, addr) {
   return ws[addr] ? ws[addr].v : null;
 }
 
-function parseTermSheet(ws, studentsList) {
-  const range = XLSX.utils.decode_range(ws['!ref'] || 'A1');
+function parseTermSheet(ws, studentsList, subjectWeights = {}) {
   const cell = (r, c) => {
     const addr = XLSX.utils.encode_cell({ r, c });
     return ws[addr] ? ws[addr].v : null;
@@ -305,15 +322,23 @@ function parseTermSheet(ws, studentsList) {
   }
 
   // Exam cols: AT=45, AU=46, AV=47 (1-indexed: AT=col45 0-indexed)
+  const resolveExamDate = (c) => {
+    const d6 = cell(6, c);
+    if (d6 !== null && d6 !== undefined && d6 !== '') return excelDateToString(d6);
+    const d7 = cell(7, c);
+    if (typeof d7 === 'number' && d7 >= 1000) return excelDateToString(d7);
+    return null;
+  };
   const examCols = {
-    ST1: { col: 45, hps: cell(5, 45), label: 'Summative Test 1', date: excelDateToString(cell(7, 45)) },
-    ST2: { col: 46, hps: cell(5, 46), label: 'Summative Test 2', date: excelDateToString(cell(7, 46)) },
-    TE: { col: 47, hps: cell(5, 47), label: 'Term Exam', date: excelDateToString(cell(7, 47)) },
+    ST1: { col: 45, hps: cell(5, 45), label: 'Summative Test 1', date: resolveExamDate(45) },
+    ST2: { col: 46, hps: cell(5, 46), label: 'Summative Test 2', date: resolveExamDate(46) },
+    TE: { col: 47, hps: cell(5, 47), label: 'Term Exam', date: resolveExamDate(47) },
   };
 
-  const wwWeight = cell(5, 26) || 0.2;
-  const ptWeight = cell(5, 44) || 0.5;
-  const examWeight = cell(6, 52) || 0.3;
+  const validWeight = (val, fallback) => (typeof val === 'number' && !isNaN(val) && val > 0 ? val : fallback);
+  const wwWeight = validWeight(cell(5, 26), validWeight(subjectWeights.writtenOral, 0.2));
+  const ptWeight = validWeight(cell(5, 44), validWeight(subjectWeights.performanceTask, 0.5));
+  const examWeight = validWeight(cell(6, 52), validWeight(subjectWeights.termExam, 0.3));
 
   const getTransmuted = (initial) => {
     if (initial >= 99.5) return 100; if (initial >= 98.32) return 99; if (initial >= 97.14) return 98;
@@ -348,12 +373,18 @@ function parseTermSheet(ws, studentsList) {
 
     let hasScore = false;
     let wwTotal = 0, wwMax = 0;
-    writtenWorks.forEach(w => { wwMax += w.hps; if (w.score !== null && w.score !== undefined) { wwTotal += w.score; hasScore = true; } });
+    writtenWorks.forEach(w => {
+      wwMax += w.hps;
+      if (isNumericScore(w.score)) { wwTotal += Number(w.score); hasScore = true; }
+    });
     const wwPS = wwMax > 0 ? (wwTotal / wwMax) * 100 : 0;
     const wwWS = wwPS * wwWeight;
 
     let ptTotal = 0, ptMax = 0;
-    performanceTasks.forEach(p => { ptMax += p.hps; if (p.score !== null && p.score !== undefined) { ptTotal += p.score; hasScore = true; } });
+    performanceTasks.forEach(p => {
+      ptMax += p.hps;
+      if (isNumericScore(p.score)) { ptTotal += Number(p.score); hasScore = true; }
+    });
     const ptPS = ptMax > 0 ? (ptTotal / ptMax) * 100 : 0;
     const ptWS = ptPS * ptWeight;
 
@@ -364,16 +395,16 @@ function parseTermSheet(ws, studentsList) {
       const subWeight = cell(6, e.col + 3);
       if (typeof subWeight === 'number') {
         hasSubWeights = true;
-        if (e.score !== null && e.score !== undefined) {
-          const ps = e.hps > 0 ? (e.score / e.hps) * 100 : 0;
+        if (isNumericScore(e.score)) {
+          const ps = e.hps > 0 ? (Number(e.score) / e.hps) * 100 : 0;
           weightedExamPS += ps * subWeight;
           hasScore = true;
         }
       } else {
-        examMax += e.hps; 
-        if (e.score !== null && e.score !== undefined) { 
-          examTotal += e.score; 
-          hasScore = true; 
+        examMax += e.hps;
+        if (isNumericScore(e.score)) {
+          examTotal += Number(e.score);
+          hasScore = true;
         }
       }
     });
@@ -402,7 +433,7 @@ function parseTermSheet(ws, studentsList) {
         ptTotal, ptPS: round2(ptPS), ptWS: round2(ptWS),
         examWS: round2(examWS), initialGrade, transmutedGrade, status,
       },
-      removalExam: removalScore ? { score: removalScore, ps: cell(r, 54) } : null,
+      removalExam: isNumericScore(removalScore) ? { score: Number(removalScore), ps: cell(r, 54) } : null,
     });
   }
   return students;
@@ -433,12 +464,13 @@ function parseAttendance(ws, studentsList) {
       };
       
       for (const rec of records) {
-        if (!rec.status) continue;
-        const stat = rec.status.toUpperCase();
+        if (rec.status === null || rec.status === undefined || rec.status === '') continue;
+        const stat = String(rec.status).trim().toUpperCase();
+        const termStr = String(rec.term || '');
         let termKey = null;
-        if (rec.term.includes('1')) termKey = 'term1';
-        else if (rec.term.includes('2')) termKey = 'term2';
-        else if (rec.term.includes('3')) termKey = 'term3';
+        if (termStr.includes('1')) termKey = 'term1';
+        else if (termStr.includes('2')) termKey = 'term2';
+        else if (termStr.includes('3')) termKey = 'term3';
         
         if (termKey) {
           if (stat === 'P') summary[termKey].present++;
@@ -531,7 +563,7 @@ function parseTertiaryFile(wb, fname) {
   };
 
   const studentsList = [];
-  for (let r = 7; r <= 56; r++) { // rows 8 to 57 (0-indexed 7..56)
+  for (let r = 7; r <= 100; r++) { // rows 8+ (0-indexed 7..100)
     const sNo = cell(wsInput, r, 3);
     const sName = cell(wsInput, r, 5);
     if (sNo && sName) {
@@ -549,14 +581,14 @@ function parseTertiaryFile(wb, fname) {
 
 
   const termDefinitions = [
-    { name: 'PRELIMS', ptCols: [6, 7, 8, 9], quizCols: [11, 12, 13, 14], examCol: 16, settingsCol: 8 },
-    { name: 'MIDTERM', ptCols: [19, 20, 21, 22], quizCols: [24, 25, 26, 27], examCol: 29, settingsCol: 12 },
-    { name: 'PRE-FINALS', ptCols: [32, 33, 34, 35], quizCols: [37, 38, 39, 40], examCol: 42, settingsCol: 16 },
-    { name: 'FINALS', ptCols: [45, 46, 47, 48], quizCols: [50, 51, 52, 53], examCol: 55, settingsCol: 20 }
+    { name: 'PRELIMS', ptCols: [6, 7, 8, 9], quizCols: [11, 12, 13, 14], examCol: 16, settingsCol: 8, weightCol: 6 },
+    { name: 'MIDTERM', ptCols: [19, 20, 21, 22], quizCols: [24, 25, 26, 27], examCol: 29, settingsCol: 12, weightCol: 10 },
+    { name: 'PRE-FINALS', ptCols: [32, 33, 34, 35], quizCols: [37, 38, 39, 40], examCol: 42, settingsCol: 16, weightCol: 14 },
+    { name: 'FINALS', ptCols: [45, 46, 47, 48], quizCols: [50, 51, 52, 53], examCol: 55, settingsCol: 20, weightCol: 18 }
   ];
 
-  const resolveHps = (c, sRow, sCol) => {
-    let hps = cell(wsInput, 5, c);
+  const resolveHps = (c) => {
+    const hps = cell(wsInput, 5, c);
     if (hps && typeof hps === 'number' && hps > 0) return hps;
     const addr = XLSX.utils.encode_cell({ r: 5, c });
     const f = wsInput && wsInput[addr]?.f;
@@ -566,10 +598,6 @@ function parseTertiaryFile(wb, fname) {
         return Number(wsSettings[m[1]].v);
       }
     }
-    if (wsSettings && sRow !== undefined && sCol !== undefined) {
-      const sVal = cell(wsSettings, sRow, sCol);
-      if (sVal && !isNaN(Number(sVal)) && Number(sVal) > 0) return Number(sVal);
-    }
     return null;
   };
 
@@ -578,7 +606,7 @@ function parseTertiaryFile(wb, fname) {
     const wsTerm = wb.Sheets[td.name];
     const ptItems = [];
     td.ptCols.forEach((c, idx) => {
-      const hps = resolveHps(c, 28 + idx, td.settingsCol);
+      const hps = resolveHps(c);
       if (hps && hps > 0) {
         ptItems.push({ col: c, hps, label: String(cell(wsInput, 4, c) || `PRC${idx + 1}`) });
       }
@@ -586,22 +614,31 @@ function parseTertiaryFile(wb, fname) {
 
     const quizItems = [];
     td.quizCols.forEach((c, idx) => {
-      const hps = resolveHps(c, 33 + idx, td.settingsCol);
+      const hps = resolveHps(c);
       if (hps && hps > 0) {
         quizItems.push({ col: c, hps, label: String(cell(wsInput, 4, c) || `Q${idx + 1}`) });
       }
     });
 
-    const examHps = resolveHps(td.examCol, 38, td.settingsCol);
+    const examHps = resolveHps(td.examCol);
     const examItem = (examHps && examHps > 0) ? {
       col: td.examCol,
       hps: examHps,
       label: String(cell(wsInput, 4, td.examCol) || 'Major Exam')
     } : null;
 
+    // Resolve per-term weights from Settings (falling back to subjectInfo.weights)
+    const termPtW = Number(cell(wsSettings, 28, td.weightCol));
+    const termWwW = Number(cell(wsSettings, 33, td.weightCol));
+    const termExW = Number(cell(wsSettings, 38, td.weightCol));
+    const ptWeight = (!isNaN(termPtW) && termPtW > 0) ? termPtW : (subjectInfo.weights.performanceTask || 0.3);
+    const wwWeight = (!isNaN(termWwW) && termWwW > 0) ? termWwW : (subjectInfo.weights.writtenOral || 0.2);
+    const examWeight = (!isNaN(termExW) && termExW > 0) ? termExW : (subjectInfo.weights.termExam || 0.5);
+
     // Dynamically detect summary and weight columns in wsTerm
     let gradeCol = 38, eqvCol = 39, rankCol = 40, ptWSCol = 24, wwWSCol = 34, examWSCol = 37;
     if (wsTerm) {
+      let foundPt = false, foundWw = false, foundEx = false;
       for (let c = 20; c <= 60; c++) {
         const v2 = String(cell(wsTerm, 2, c) || '').trim().toUpperCase();
         const v3 = cell(wsTerm, 3, c);
@@ -609,11 +646,17 @@ function parseTertiaryFile(wb, fname) {
         if (v2 === 'GRADE') gradeCol = c;
         if (v2 === 'EQUIVALENT') eqvCol = c;
         if (v2 === 'RANK') rankCol = c;
-        if ((v3 === 0.3 || v4 === 0.3) && ptWSCol === 24) ptWSCol = c;
-        if ((v3 === 0.2 || v4 === 0.2) && wwWSCol === 34) wwWSCol = c;
-        if ((v3 === 0.5 || v4 === 0.5) && examWSCol === 37) examWSCol = c;
+        const matchW = (target) => (typeof v3 === 'number' && Math.abs(v3 - target) < 1e-6) || (typeof v4 === 'number' && Math.abs(v4 - target) < 1e-6);
+        if (!foundPt && matchW(ptWeight)) { ptWSCol = c; foundPt = true; }
+        else if (!foundWw && matchW(wwWeight)) { wwWSCol = c; foundWw = true; }
+        else if (!foundEx && matchW(examWeight)) { examWSCol = c; foundEx = true; }
       }
     }
+
+    // Variant A (e.g., MMW): PT/LAB uses total score / total HPS; Variant B (e.g., Euthenics): AVERAGE of item percentages
+    const isPtSumMode = wsTerm &&
+      String(cell(wsTerm, 2, 23) || '').trim().toUpperCase() === 'PT/LAB' &&
+      String(cell(wsTerm, 3, 23) || '').trim().toUpperCase() === 'PT/LAB';
 
     const termStudents = [];
     for (const stu of studentsList) {
@@ -646,7 +689,7 @@ function parseTertiaryFile(wb, fname) {
           score: cell(wsInput, r, examItem.col),
           col: examItem.col,
           row: r,
-          weight: subjectInfo.weights.termExam,
+          weight: examWeight,
           sheet: 'Input'
         };
       }
@@ -657,70 +700,88 @@ function parseTertiaryFile(wb, fname) {
       const rawInitial = wsTerm ? cell(wsTerm, tr, gradeCol) : null;
       const rawTransmuted = wsTerm ? cell(wsTerm, tr, eqvCol) : null;
       const rawRank = wsTerm ? cell(wsTerm, tr, rankCol) : null;
-
-      const ptWeight = subjectInfo.weights.performanceTask || 0.3;
-      const wwWeight = subjectInfo.weights.writtenOral || 0.2;
-      const examWeight = subjectInfo.weights.termExam || 0.5;
+      const rawStatusCol = wsTerm ? cell(wsTerm, tr, 21) : null;
 
       // Check if student has PT scores
       let hasPtScore = false;
       let ptPctsSum = 0;
+      let ptScoreSum = 0;
+      let ptHpsSum = 0;
       if (performanceTasks.length > 0) {
         performanceTasks.forEach(p => {
-          if (p.score !== null && p.score !== undefined && p.score !== '' && !isNaN(Number(p.score))) {
+          ptHpsSum += p.hps;
+          if (isNumericScore(p.score)) {
             hasPtScore = true;
-            ptPctsSum += (Number(p.score) / p.hps) * 100;
+            const sc = Number(p.score);
+            ptScoreSum += sc;
+            ptPctsSum += (sc / p.hps) * 100;
           }
         });
       }
-      let ptWS = null;
+      let ptWSRaw = null;
       if (hasPtScore && performanceTasks.length > 0) {
-        ptWS = round2((ptPctsSum / performanceTasks.length) * ptWeight);
-      } else if (rawPtWS !== null && rawPtWS !== '' && !isNaN(Number(rawPtWS))) {
-        ptWS = round2(Number(rawPtWS));
+        ptWSRaw = isPtSumMode
+          ? (ptHpsSum > 0 ? (ptScoreSum / ptHpsSum) * 100 * ptWeight : 0)
+          : (ptPctsSum / performanceTasks.length) * ptWeight;
+      } else if (isNumericScore(rawPtWS)) {
+        ptWSRaw = Number(rawPtWS);
       }
+      const ptWS = ptWSRaw !== null ? round2(ptWSRaw) : null;
 
       // Check if student has Quiz scores
       let hasWwScore = false;
       let wwPctsSum = 0;
       if (quizzes.length > 0) {
         quizzes.forEach(q => {
-          if (q.score !== null && q.score !== undefined && q.score !== '' && !isNaN(Number(q.score))) {
+          if (isNumericScore(q.score)) {
             hasWwScore = true;
             wwPctsSum += (Number(q.score) / q.hps) * 100;
           }
         });
       }
-      let wwWS = null;
+      let wwWSRaw = null;
       if (hasWwScore && quizzes.length > 0) {
-        wwWS = round2((wwPctsSum / quizzes.length) * wwWeight);
-      } else if (rawWwWS !== null && rawWwWS !== '' && !isNaN(Number(rawWwWS))) {
-        wwWS = round2(Number(rawWwWS));
+        wwWSRaw = (wwPctsSum / quizzes.length) * wwWeight;
+      } else if (isNumericScore(rawWwWS)) {
+        wwWSRaw = Number(rawWwWS);
       }
+      const wwWS = wwWSRaw !== null ? round2(wwWSRaw) : null;
 
       // Check Exam score
-      let examWS = null;
+      let examWSRaw = null;
       if (exams['EX']) {
         const exSc = exams['EX'].score;
-        if (exSc !== null && exSc !== undefined && exSc !== '' && !isNaN(Number(exSc))) {
-          examWS = round2((Number(exSc) / exams['EX'].hps) * 100 * examWeight);
-        } else if (rawExamWS !== null && rawExamWS !== '' && !isNaN(Number(rawExamWS))) {
-          examWS = round2(Number(rawExamWS));
+        if (isNumericScore(exSc)) {
+          examWSRaw = (Number(exSc) / exams['EX'].hps) * 100 * examWeight;
+        } else if (isNumericScore(rawExamWS)) {
+          examWSRaw = Number(rawExamWS);
         }
       }
+      const examWS = examWSRaw !== null ? round2(examWSRaw) : null;
+
+      const isDropped = String(rawStatusCol || '').trim().toUpperCase() === 'D' ||
+                        String(rawTransmuted || '').trim().toUpperCase() === 'DRP';
+      const examMissing = !!exams['EX'] && !isNumericScore(exams['EX'].score) && !isNumericScore(rawExamWS);
 
       let initialGrade = null;
-      if (hasPtScore || hasWwScore || examWS !== null) {
-        initialGrade = round2((ptWS || 0) + (wwWS || 0) + (examWS || 0));
-      } else if (rawInitial !== null && rawInitial !== '' && !isNaN(Number(rawInitial))) {
-        initialGrade = round2(Number(rawInitial));
-      }
-
       let transmutedGrade = null;
-      if (initialGrade !== null) {
-        transmutedGrade = getTertiaryTransmuted(initialGrade);
-      } else if (rawTransmuted !== null && String(rawTransmuted).trim() !== '' && String(rawTransmuted).trim() !== '-') {
-        transmutedGrade = rawTransmuted;
+      if (isDropped) {
+        transmutedGrade = 'DRP';
+      } else if (examMissing && (hasPtScore || hasWwScore)) {
+        // Excel marks missing exam as "-" / "INC" instead of failing with 5.00
+        transmutedGrade = 'INC';
+      } else {
+        if (hasPtScore || hasWwScore || examWSRaw !== null) {
+          initialGrade = round2((ptWSRaw || 0) + (wwWSRaw || 0) + (examWSRaw || 0));
+        } else if (isNumericScore(rawInitial)) {
+          initialGrade = round2(Number(rawInitial));
+        }
+
+        if (initialGrade !== null) {
+          transmutedGrade = getTertiaryTransmuted(initialGrade);
+        } else if (rawTransmuted !== null && String(rawTransmuted).trim() !== '' && String(rawTransmuted).trim() !== '-') {
+          transmutedGrade = rawTransmuted;
+        }
       }
 
       const rank = rawRank !== null && rawRank !== undefined && String(rawRank).trim() !== '' ? rawRank : null;
@@ -787,22 +848,24 @@ function parseTertiaryFile(wb, fname) {
           const rawVal = cell(wsTerm, tr, c);
           let stat = null;
           if (rawVal !== null && rawVal !== undefined && rawVal !== '' && rawVal !== '-') {
-            if (rawVal === 'P' || (typeof rawVal === 'number' && rawVal > 0)) {
+            const normVal = typeof rawVal === 'string' ? rawVal.trim().toUpperCase() : rawVal;
+            if (normVal === 'P' || (typeof rawVal === 'number' && rawVal > 0)) {
               stat = 'P';
               summary[termKey].present++;
-            } else if (rawVal === 'A' || rawVal === 0) {
+            } else if (normVal === 'A' || rawVal === 0) {
               stat = 'A';
               summary[termKey].absent++;
-            } else if (rawVal === 'L') {
+            } else if (normVal === 'L') {
               stat = 'L';
               summary[termKey].late++;
-            } else if (rawVal === 'E') {
+            } else if (normVal === 'E') {
               stat = 'E';
               summary[termKey].excused++;
             }
           }
           records.push({
             date: dateStr,
+            dayName: day ? String(day).trim() : null,
             term: td.name,
             status: stat,
             col: c,
@@ -821,7 +884,16 @@ function parseTertiaryFile(wb, fname) {
     };
   }
 
-  // Summary
+  // Summary (detect final grade and remarks columns dynamically across Variant A and Variant B)
+  let sumFinalGradeCol = 18, sumRemarksCol = 19;
+  if (wsSummary) {
+    for (let c = 15; c <= 22; c++) {
+      const f = wsSummary[XLSX.utils.encode_cell({ r: 6, c })]?.f || '';
+      if (f.includes('TRANSMUTATION')) sumFinalGradeCol = c;
+      else if (f.includes('"Passed"') && f.includes('"Failed"')) sumRemarksCol = c;
+    }
+  }
+
   const gradingSummary = {};
   for (const stu of studentsList) {
     const sr = stu.summaryRow;
@@ -834,26 +906,47 @@ function parseTertiaryFile(wb, fname) {
     const rawMidterm = wsSummary ? cell(wsSummary, sr, 10) : null;
     const rawPreFinal = wsSummary ? cell(wsSummary, sr, 12) : null;
     const rawFinal = wsSummary ? cell(wsSummary, sr, 14) : null;
-    const rawFinalGrade = wsSummary ? cell(wsSummary, sr, 18) : null;
-    const rawRemarks = wsSummary ? cell(wsSummary, sr, 19) : '';
+    const rawFinalGrade = wsSummary ? cell(wsSummary, sr, sumFinalGradeCol) : null;
+    const rawRemarks = wsSummary ? cell(wsSummary, sr, sumRemarksCol) : '';
 
     const prelimVal = pStu?.summary?.transmutedGrade ?? rawPrelim ?? null;
     const midtermVal = mStu?.summary?.transmutedGrade ?? rawMidterm ?? null;
     const preFinalVal = pfStu?.summary?.transmutedGrade ?? rawPreFinal ?? null;
     const finalVal = fStu?.summary?.transmutedGrade ?? rawFinal ?? null;
 
+    const prelimPct = pStu?.summary?.initialGrade ?? (wsSummary ? cell(wsSummary, sr, 7) : null);
+    const midtermPct = mStu?.summary?.initialGrade ?? (wsSummary ? cell(wsSummary, sr, 9) : null);
+    const preFinalPct = pfStu?.summary?.initialGrade ?? (wsSummary ? cell(wsSummary, sr, 11) : null);
+    const finalPct = fStu?.summary?.initialGrade ?? (wsSummary ? cell(wsSummary, sr, 13) : null);
+
+    const hasAnyDrp = [prelimVal, midtermVal, preFinalVal, finalVal].some(v => String(v || '').toUpperCase() === 'DRP');
     let finalGrade = (rawFinalGrade !== null && rawFinalGrade !== '' && !isNaN(Number(rawFinalGrade))) ? Number(rawFinalGrade) : null;
-    if (finalGrade === null) {
-      const valid = [prelimVal, midtermVal, preFinalVal, finalVal].filter(v => v !== null && typeof v === 'number');
-      if (valid.length === 4) {
-        finalGrade = round2(prelimVal * 0.2 + midtermVal * 0.2 + preFinalVal * 0.2 + finalVal * 0.4);
-      } else if (valid.length > 0) {
-        finalGrade = round2(valid.reduce((a, b) => a + b, 0) / valid.length);
+    if (hasAnyDrp) {
+      finalGrade = 'DRP';
+    } else if (finalGrade === null) {
+      const pcts = [prelimPct, midtermPct, preFinalPct, finalPct];
+      const allNumericPcts = pcts.every(v => isNumericScore(v));
+      if (allNumericPcts && [prelimVal, midtermVal, preFinalVal, finalVal].every(v => typeof v === 'number')) {
+        const wP = subjectInfo.termWeights['PRELIMS'] || 0.2;
+        const wM = subjectInfo.termWeights['MIDTERM'] || 0.2;
+        const wPF = subjectInfo.termWeights['PRE-FINALS'] || 0.2;
+        const wF = subjectInfo.termWeights['FINALS'] || 0.4;
+        const semPct = round2(Number(prelimPct) * wP + Number(midtermPct) * wM + Number(preFinalPct) * wPF + Number(finalPct) * wF);
+        finalGrade = getTertiaryTransmuted(semPct);
+      } else {
+        const valid = [prelimVal, midtermVal, preFinalVal, finalVal].filter(v => v !== null && typeof v === 'number');
+        if (valid.length === 4) {
+          finalGrade = round2(prelimVal * 0.2 + midtermVal * 0.2 + preFinalVal * 0.2 + finalVal * 0.4);
+        } else if (valid.length > 0) {
+          finalGrade = round2(valid.reduce((a, b) => a + b, 0) / valid.length);
+        }
       }
     }
 
     let remarks = rawRemarks || '';
-    if (!remarks && finalGrade !== null) {
+    if (finalGrade === 'DRP') {
+      remarks = 'Dropped';
+    } else if (!remarks && typeof finalGrade === 'number') {
       remarks = finalGrade <= 3.0 ? 'Passed' : 'Failed';
     }
 
@@ -865,10 +958,10 @@ function parseTertiaryFile(wb, fname) {
       term4: finalVal,
       finalGrade,
       remarks,
-      prelims: { pct: pStu?.summary?.initialGrade ?? (wsSummary ? cell(wsSummary, sr, 7) : null), eqv: prelimVal },
-      midterm: { pct: mStu?.summary?.initialGrade ?? (wsSummary ? cell(wsSummary, sr, 9) : null), eqv: midtermVal },
-      preFinals: { pct: pfStu?.summary?.initialGrade ?? (wsSummary ? cell(wsSummary, sr, 11) : null), eqv: preFinalVal },
-      finals: { pct: fStu?.summary?.initialGrade ?? (wsSummary ? cell(wsSummary, sr, 13) : null), eqv: finalVal }
+      prelims: { pct: prelimPct, eqv: prelimVal },
+      midterm: { pct: midtermPct, eqv: midtermVal },
+      preFinals: { pct: preFinalPct, eqv: preFinalVal },
+      finals: { pct: finalPct, eqv: finalVal }
     };
   }
 
@@ -879,6 +972,7 @@ function parseTertiaryFile(wb, fname) {
 function loadAllData() {
   console.log(`[${new Date().toLocaleTimeString()}] 📂 Loading grade data...`);
   const newMap = {};
+  const newClassMeta = {};
   const files = fs.readdirSync(GRADES_DIR).filter(f => f.endsWith('.xlsx'));
 
   for (const fname of files) {
@@ -890,6 +984,7 @@ function loadAllData() {
 
       if (type === 'tertiary') {
         const parsed = parseTertiaryFile(wb, fname);
+        newClassMeta[fname] = parsed.subjectInfo;
         for (const stu of parsed.studentsList) {
           const studentNo = stu.studentNo;
           const sName = stu.studentName;
@@ -909,7 +1004,7 @@ function loadAllData() {
           };
 
           const existingIdx = newMap[studentNo].subjects.findIndex(
-            sub => sub.info.subject === parsed.subjectInfo.subject && sub.info.section === parsed.subjectInfo.section
+            sub => sub.info.fileName === parsed.subjectInfo.fileName
           );
           if (existingIdx !== -1) newMap[studentNo].subjects[existingIdx] = newSubjectEntry;
           else newMap[studentNo].subjects.push(newSubjectEntry);
@@ -941,6 +1036,7 @@ function loadAllData() {
         },
         fileName: fname,
       };
+      newClassMeta[fname] = subjectInfo;
 
       const classStudentsList = [];
       for (let row = 7; row <= 70; row++) {
@@ -964,7 +1060,7 @@ function loadAllData() {
 
       const terms = {};
       wb.SheetNames.filter(n => n.startsWith('Term ')).forEach(termName => {
-        if (wb.Sheets[termName]) terms[termName] = parseTermSheet(wb.Sheets[termName], classStudentsList);
+        if (wb.Sheets[termName]) terms[termName] = parseTermSheet(wb.Sheets[termName], classStudentsList, subjectInfo.weights);
       });
 
       let attendance = {};
@@ -1013,7 +1109,7 @@ function loadAllData() {
         };
 
         const existingIdx = newMap[studentNo].subjects.findIndex(
-          sub => sub.info.subject === subjectInfo.subject && sub.info.section === subjectInfo.section
+          sub => sub.info.fileName === subjectInfo.fileName
         );
         if (existingIdx !== -1) newMap[studentNo].subjects[existingIdx] = newSubjectEntry;
         else newMap[studentNo].subjects.push(newSubjectEntry);
@@ -1024,6 +1120,7 @@ function loadAllData() {
   }
 
   studentsMap = newMap;
+  classMetaByFile = newClassMeta;
   lastSync = new Date().toISOString();
   console.log(`  ✅ Loaded ${Object.keys(studentsMap).length} students from ${files.length} files`);
 }
@@ -1034,24 +1131,23 @@ const watcher = chokidar.watch(GRADES_DIR, { ignored: /~\$/, persistent: true, i
 watcher.on('change', loadAllData).on('add', loadAllData).on('unlink', loadAllData);
 
 // ─── Multer Config ───────────────────────────────────────────────────────────
-const gradeStorage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, GRADES_DIR),
-  filename: (req, file, cb) => cb(null, file.originalname)
-});
-const templateStorage = multer.diskStorage({
-  destination: (req, file, cb) => cb(null, TEMPLATES_DIR),
-  filename: (req, file, cb) => cb(null, file.originalname)
+const tmpXlsxStorage = multer.diskStorage({
+  destination: (req, file, cb) => cb(null, TMP_UPLOAD_DIR),
+  filename: (req, file, cb) => {
+    const safeBase = path.basename(file.originalname || 'upload.xlsx');
+    cb(null, `${Date.now()}_${uuidv4().slice(0, 8)}_${safeBase}`);
+  }
 });
 const photoStorage = multer.diskStorage({
   destination: (req, file, cb) => cb(null, PHOTOS_DIR),
   filename: (req, file, cb) => {
     const studentNo = req.session?.userId || 'unknown';
-    cb(null, `${studentNo}_${Date.now()}${path.extname(file.originalname)}`);
+    cb(null, `${studentNo}_${Date.now()}${path.extname(path.basename(file.originalname || '.jpg'))}`);
   }
 });
 
-const uploadGrade = multer({ storage: gradeStorage, fileFilter: (req, file, cb) => cb(null, file.originalname.endsWith('.xlsx')) });
-const uploadTemplate = multer({ storage: templateStorage, fileFilter: (req, file, cb) => cb(null, file.originalname.endsWith('.xlsx')) });
+const uploadGrade = multer({ storage: tmpXlsxStorage, fileFilter: (req, file, cb) => cb(null, file.originalname.toLowerCase().endsWith('.xlsx')) });
+const uploadTemplate = multer({ storage: tmpXlsxStorage, fileFilter: (req, file, cb) => cb(null, file.originalname.toLowerCase().endsWith('.xlsx')) });
 const uploadPhoto = multer({ storage: photoStorage, limits: { fileSize: 5 * 1024 * 1024 }, fileFilter: (req, file, cb) => cb(null, file.mimetype.startsWith('image/')) });
 
 // ══════════════════════════════════════════════════════════════════════════════
@@ -1349,7 +1445,7 @@ async function syncSettingsWithCloud(options = {}) {
 }
 
 app.get('/api/settings/public', (req, res) => {
-  const { adminPassword, ...safe } = settingsConfig;
+  const { adminPassword, cloudSync, ...safe } = settingsConfig;
   res.json({ ...safe, developer: 'Sir Markyu' });
 });
 
@@ -1358,7 +1454,7 @@ app.get('/api/settings', requireAuth(['admin']), (req, res) => {
 });
 
 app.put('/api/settings', requireAuth(['admin']), async (req, res) => {
-  const { adminPassword, portalName, schoolName, visibleTerms, termLocks, features, sessionTimeout, gradeRelease, schoolInfo, notification, portalLogo } = req.body;
+  const { adminPassword, portalName, schoolName, visibleTerms, termLocks, features, sessionTimeout, gradeRelease, schoolInfo, notification, portalLogo, cloudSync } = req.body;
   if (portalName !== undefined) settingsConfig.portalName = portalName;
   if (schoolName !== undefined) settingsConfig.schoolName = schoolName;
   if (visibleTerms !== undefined) settingsConfig.visibleTerms = visibleTerms;
@@ -1369,6 +1465,18 @@ app.put('/api/settings', requireAuth(['admin']), async (req, res) => {
   if (schoolInfo !== undefined) settingsConfig.schoolInfo = schoolInfo;
   if (notification !== undefined) settingsConfig.notification = notification;
   if (portalLogo !== undefined) settingsConfig.portalLogo = portalLogo;
+  if (cloudSync !== undefined && cloudSync && typeof cloudSync === 'object') {
+    settingsConfig.cloudSync = {
+      ...(settingsConfig.cloudSync || {}),
+      ...cloudSync,
+      serverUrl: cloudSync.serverUrl !== undefined
+        ? String(cloudSync.serverUrl).trim().replace(/\/+$/, '')
+        : (settingsConfig.cloudSync?.serverUrl || DEFAULT_CLOUD_URL),
+      secretKey: cloudSync.secretKey !== undefined
+        ? String(cloudSync.secretKey).trim()
+        : (settingsConfig.cloudSync?.secretKey || DEFAULT_SYNC_SECRET)
+    };
+  }
   if (adminPassword && adminPassword.trim()) settingsConfig.adminPassword = adminPassword.trim();
   
   // Set updated timestamp
@@ -1422,13 +1530,19 @@ app.post('/api/student/change-password', requireAuth(['student']), (req, res) =>
   const studentNo = req.session.userId;
   const unpaddedId = studentNo.replace(/^0+/, '');
   const canonicalId = studentsMap[studentNo] ? studentNo : (studentsMap[unpaddedId] ? studentsMap[unpaddedId].studentNo : studentNo);
-  const { currentPassword, newPassword } = req.body;
+  const { currentPassword, newPassword } = req.body || {};
+  if (!currentPassword || !newPassword || String(newPassword).trim().length < 6) {
+    return res.status(400).json({ error: 'Current password and a new password of at least 6 characters are required.' });
+  }
   const customPw = passwordsConfig[canonicalId] || passwordsConfig[unpaddedId];
   const isCurrentPwValid = customPw
     ? (String(currentPassword) === String(customPw))
     : (String(currentPassword) === canonicalId || String(currentPassword) === unpaddedId);
   if (!isCurrentPwValid) return res.status(401).json({ error: 'Incorrect current password.' });
-  passwordsConfig[canonicalId] = newPassword.trim();
+  passwordsConfig[canonicalId] = String(newPassword).trim();
+  if (canonicalId !== unpaddedId && passwordsConfig[unpaddedId] !== undefined) {
+    delete passwordsConfig[unpaddedId];
+  }
   saveJSON(PASSWORDS_FILE, passwordsConfig);
   res.json({ success: true });
 });
@@ -1595,7 +1709,7 @@ app.get('/api/teacher/templates', requireAuth(['teacher']), (req, res) => {
 
 app.get('/api/teacher/download-template/:filename', requireAuth(['teacher']), (req, res) => {
   const filename = req.params.filename;
-  if (filename.includes('..') || filename.includes('/')) return res.status(400).send('Invalid filename');
+  if (!isSafeFilename(filename)) return res.status(400).send('Invalid filename');
   const fp = path.join(TEMPLATES_DIR, filename);
   if (fs.existsSync(fp)) res.download(fp);
   else res.status(404).send('Template not found');
@@ -1607,8 +1721,8 @@ app.get('/api/teacher/classes', requireAuth(['teacher']), (req, res) => {
   const files = (teacher?.files || []).filter(f => fs.existsSync(path.join(GRADES_DIR, f)));
   const classes = files.map(f => {
     const s = fs.statSync(path.join(GRADES_DIR, f));
-    // Get class info from studentsMap
-    let info = { fileName: f, subject: f.replace('.xlsx', ''), section: '', students: 0 };
+    // Get class info from classMetaByFile or studentsMap
+    let info = classMetaByFile[f] ? { ...classMetaByFile[f] } : { fileName: f, subject: f.replace('.xlsx', ''), section: '', students: 0 };
     for (const [sNo, data] of Object.entries(studentsMap)) {
       const sub = data.subjects.find(s => s.info.fileName === f);
       if (sub) { info = { ...sub.info }; break; }
@@ -1625,7 +1739,7 @@ app.post('/api/teacher/classes/:filename/request-delete', requireAuth(['teacher'
   const { filename } = req.params;
   const { reason } = req.body;
 
-  if (filename.includes('..') || filename.includes('/')) return res.status(400).json({ error: 'Invalid filename.' });
+  if (!isSafeFilename(filename)) return res.status(400).json({ error: 'Invalid filename.' });
   if (!teachersConfig[teacherId]?.files?.includes(filename)) {
     return res.status(403).json({ error: 'Access denied: This class does not belong to your account.' });
   }
@@ -1713,15 +1827,24 @@ app.post('/api/teacher/upload', requireAuth(['teacher']), uploadGrade.single('gr
   const teacherId = req.session.userId;
   if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
   try {
+    const fname = req.file.filename;
+    if (!isSafeFilename(fname)) {
+      if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      return res.status(400).json({ error: 'Invalid filename.' });
+    }
     const wb = XLSX.readFile(req.file.path);
     const type = detectWorkbookType(wb);
     if (!type) {
       fs.unlinkSync(req.file.path);
       return res.status(400).json({ error: 'Invalid file format. Uploaded file must be either High School template (Data Input, Term 1, etc.) or Tertiary template (Settings, Input, PRELIMS, etc.).' });
     }
-    const fname = req.file.filename;
-    const historyPath = path.join(GRADES_HISTORY_DIR, `${Date.now()}_${fname}`);
-    fs.copyFileSync(req.file.path, historyPath);
+    const targetPath = path.join(GRADES_DIR, fname);
+    if (fs.existsSync(targetPath)) {
+      const historyPath = path.join(GRADES_HISTORY_DIR, `${Date.now()}_${fname}`);
+      fs.copyFileSync(targetPath, historyPath);
+    }
+    fs.copyFileSync(req.file.path, targetPath);
+    fs.unlinkSync(req.file.path);
     if (!teachersConfig[teacherId]) teachersConfig[teacherId] = { files: [] };
     if (!teachersConfig[teacherId].files) teachersConfig[teacherId].files = [];
     if (!teachersConfig[teacherId].files.includes(fname)) teachersConfig[teacherId].files.push(fname);
@@ -1761,14 +1884,22 @@ app.put('/api/teacher/class/:filename/batch-update', requireAuth(['teacher']), a
     for (const studentNo of Object.keys(updatesByStudent)) {
       const updates = updatesByStudent[studentNo];
       for (const update of updates) {
-        const targetSheetName = (isTertiary && update.termName !== 'Attendance') ? 'Input' : update.termName;
+        let targetSheetName;
+        if (update.sheet) {
+          targetSheetName = update.sheet;
+        } else if (isTertiary) {
+          targetSheetName = (update.termName === 'Attendance' ? (update.term || 'PRELIMS') : 'Input');
+        } else {
+          targetSheetName = update.termName;
+        }
         const sheet = workbook.sheet(targetSheetName);
         if (sheet) {
           const c = sheet.cell(update.row + 1, update.col + 1);
           if (update.termName === 'Attendance') {
             c.value((update.value === '' || update.value === null) ? null : update.value);
           } else {
-            c.value((update.value === '' || update.value === null) ? null : Number(update.value));
+            const numVal = (update.value === '' || update.value === null) ? null : Number(update.value);
+            c.value(numVal !== null && isNaN(numVal) ? null : numVal);
           }
         }
       }
@@ -1851,20 +1982,16 @@ app.get('/api/teacher/class/:filename/headers', requireAuth(['teacher']), (req, 
         { name: 'PRE-FINALS', ptCols: [32, 33, 34, 35], quizCols: [37, 38, 39, 40], examCol: 42, settingsCol: 16 },
         { name: 'FINALS', ptCols: [45, 46, 47, 48], quizCols: [50, 51, 52, 53], examCol: 55, settingsCol: 20 }
       ];
-      const resolveHps = (c, sRow, sCol) => {
+      const resolveHps = (c) => {
         const aHps = XLSX.utils.encode_cell({ r: 5, c });
-        let h = wsInput && wsInput[aHps]?.v;
-        if (h && typeof h === 'number' && h > 0) return h;
+        const h = wsInput && wsInput[aHps]?.v;
+        if (typeof h === 'number' && !isNaN(h) && h > 0) return h;
         const f = wsInput && wsInput[aHps]?.f;
         if (f && wsSettings) {
           const m = f.match(/Settings!([A-Z0-9]+)/);
           if (m && wsSettings[m[1]] && !isNaN(Number(wsSettings[m[1]].v)) && Number(wsSettings[m[1]].v) > 0) {
             return Number(wsSettings[m[1]].v);
           }
-        }
-        if (wsSettings && sRow !== undefined && sCol !== undefined) {
-          const sVal = wsSettings[XLSX.utils.encode_cell({ r: sRow, c: sCol })]?.v;
-          if (sVal && !isNaN(Number(sVal)) && Number(sVal) > 0) return Number(sVal);
         }
         return null;
       };
@@ -1875,16 +2002,16 @@ app.get('/api/teacher/class/:filename/headers', requireAuth(['teacher']), (req, 
       termDefs.forEach(td => {
         const pt = td.ptCols.map((c, i) => {
           const aLbl = XLSX.utils.encode_cell({ r: 4, c });
-          return { col: c, hps: resolveHps(c, 28 + i, td.settingsCol), label: String(wsInput && wsInput[aLbl]?.v || `PRC${i + 1}`) };
+          return { col: c, hps: resolveHps(c), label: String(wsInput && wsInput[aLbl]?.v || `PRC${i + 1}`) };
         });
         const ww = td.quizCols.map((c, i) => {
           const aLbl = XLSX.utils.encode_cell({ r: 4, c });
-          return { col: c, hps: resolveHps(c, 33 + i, td.settingsCol), label: String(wsInput && wsInput[aLbl]?.v || `Q${i + 1}`) };
+          return { col: c, hps: resolveHps(c), label: String(wsInput && wsInput[aLbl]?.v || `Q${i + 1}`) };
         });
         const exam = [{
           col: td.examCol,
           key: 'EX',
-          hps: resolveHps(td.examCol, 38, td.settingsCol),
+          hps: resolveHps(td.examCol),
           label: String(wsInput && wsInput[XLSX.utils.encode_cell({ r: 4, c: td.examCol })]?.v || 'Major Exam')
         }];
         columns[td.name] = { ww, pt, exam };
@@ -1896,13 +2023,15 @@ app.get('/api/teacher/class/:filename/headers', requireAuth(['teacher']), (req, 
             const m = wsTerm[XLSX.utils.encode_cell({ r: 2, c })]?.v;
             if (m) curMonth = String(m).trim();
             const d = wsTerm[XLSX.utils.encode_cell({ r: 3, c })]?.v;
-            if (d && !isNaN(d)) {
-              attendance.push({
-                col: c,
-                dateStr: curMonth ? `${curMonth} ${d}` : `Day ${d}`,
-                term: td.name
-              });
-            }
+            const dayNameRaw = wsTerm[XLSX.utils.encode_cell({ r: 4, c })]?.v;
+            const dayName = dayNameRaw ? String(dayNameRaw).trim() : null;
+            const hasDay = d !== null && d !== undefined && d !== '' && !isNaN(d);
+            attendance.push({
+              col: c,
+              dateStr: hasDay ? (curMonth ? `${curMonth} ${d}` : `Day ${d}`) : null,
+              dayName,
+              term: td.name
+            });
           }
         }
       });
@@ -1977,25 +2106,92 @@ app.put('/api/teacher/class/:filename/headers', requireAuth(['teacher']), async 
 
     if (isTertiary) {
       const inputSheet = workbook.sheet('Input');
+      const settingsSheet = workbook.sheet('Settings');
       if (updates && updates.length > 0 && inputSheet) {
+        const termDefs = [
+          { ptCols: [6, 7, 8, 9], quizCols: [11, 12, 13, 14], examCol: 16, settingsCol: 8 },
+          { ptCols: [19, 20, 21, 22], quizCols: [24, 25, 26, 27], examCol: 29, settingsCol: 12 },
+          { ptCols: [32, 33, 34, 35], quizCols: [37, 38, 39, 40], examCol: 42, settingsCol: 16 },
+          { ptCols: [45, 46, 47, 48], quizCols: [50, 51, 52, 53], examCol: 55, settingsCol: 20 }
+        ];
+        const colToSettings = {};
+        termDefs.forEach(td => {
+          td.ptCols.forEach((c, idx) => { colToSettings[c] = { row: 29 + idx, col: td.settingsCol + 1 }; });
+          td.quizCols.forEach((c, idx) => { colToSettings[c] = { row: 34 + idx, col: td.settingsCol + 1 }; });
+          colToSettings[td.examCol] = { row: 39, col: td.settingsCol + 1 };
+        });
+
         for (const update of updates) {
-          if (update.hps === null || update.hps === '') {
-            inputSheet.cell(6, update.col + 1).value(null);
+          const hpsCell = inputSheet.cell(6, update.col + 1);
+          const formulaStr = typeof hpsCell.formula === 'function' ? hpsCell.formula() : null;
+          const settingsMatch = formulaStr ? String(formulaStr).match(/Settings!([A-Z]+\d+)/i) : null;
+          const newVal = (update.hps === null || update.hps === '') ? null : Number(update.hps);
+          if (newVal !== null && isNaN(newVal)) continue;
+
+          if (settingsMatch && settingsSheet) {
+            settingsSheet.cell(settingsMatch[1].toUpperCase()).value(newVal);
+            hpsCell._value = newVal === null ? undefined : newVal;
           } else {
-            inputSheet.cell(6, update.col + 1).value(Number(update.hps));
-            if (update.label) inputSheet.cell(5, update.col + 1).value(update.label);
+            hpsCell.value(newVal);
+            if (colToSettings[update.col] && settingsSheet && formulaStr) {
+              const sc = colToSettings[update.col];
+              settingsSheet.cell(sc.row, sc.col).value(newVal);
+            }
+          }
+          if (newVal !== null && update.label) {
+            inputSheet.cell(5, update.col + 1).value(update.label);
           }
         }
       }
       if (attendanceUpdates && attendanceUpdates.length > 0) {
+        const monthsShort = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const daysShort = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
         for (const update of attendanceUpdates) {
           const sheet = workbook.sheet(update.term || 'PRELIMS');
-          if (sheet) {
-            if (update.dateStr === null || update.dateStr === '') {
-              sheet.cell(4, update.col + 1).value(null);
-            } else {
-              sheet.cell(4, update.col + 1).value(update.dateStr);
+          if (!sheet) continue;
+          if (update.dateStr === null || update.dateStr === '') {
+            sheet.cell(3, update.col + 1).value(null);
+            sheet.cell(4, update.col + 1).value(null);
+            sheet.cell(5, update.col + 1).value(null);
+            for (let r = 7; r <= 100; r++) {
+              sheet.cell(r, update.col + 1).value(null);
             }
+          } else {
+            const rawStr = String(update.dateStr).trim();
+            const isoMatch = rawStr.match(/^(\d{4})-(\d{1,2})-(\d{1,2})$/);
+            const textMatch = rawStr.match(/^([A-Za-z]+)\.?\s+(\d{1,2})(?:,?\s*(\d{4}))?$/);
+            let monthVal = null;
+            let dayVal = null;
+            let weekdayVal = update.dayName ? String(update.dayName).trim() : null;
+
+            if (isoMatch) {
+              const y = Number(isoMatch[1]);
+              const mIdx = Number(isoMatch[2]) - 1;
+              const dNum = Number(isoMatch[3]);
+              if (mIdx >= 0 && mIdx < 12) monthVal = monthsShort[mIdx];
+              dayVal = dNum;
+              if (!weekdayVal) weekdayVal = daysShort[new Date(y, mIdx, dNum).getDay()];
+            } else if (textMatch) {
+              monthVal = textMatch[1];
+              dayVal = Number(textMatch[2]);
+              const dObj = new Date(`${textMatch[1]} ${dayVal}, ${textMatch[3] || new Date().getFullYear()}`);
+              if (!weekdayVal && !isNaN(dObj.getTime())) weekdayVal = daysShort[dObj.getDay()];
+            } else if (!isNaN(Number(rawStr))) {
+              dayVal = Number(rawStr);
+            } else {
+              const dObj = new Date(rawStr);
+              if (!isNaN(dObj.getTime())) {
+                monthVal = monthsShort[dObj.getMonth()];
+                dayVal = dObj.getDate();
+                if (!weekdayVal) weekdayVal = daysShort[dObj.getDay()];
+              } else {
+                dayVal = rawStr;
+              }
+            }
+
+            if (monthVal !== null) sheet.cell(3, update.col + 1).value(monthVal);
+            sheet.cell(4, update.col + 1).value(dayVal);
+            if (weekdayVal !== null) sheet.cell(5, update.col + 1).value(weekdayVal);
           }
         }
       }
@@ -2014,14 +2210,18 @@ app.put('/api/teacher/class/:filename/headers', requireAuth(['teacher']), async 
                 }
               }
             } else {
-              sheet.cell(6, update.col + 1).value(Number(update.hps));
+              const numHps = Number(update.hps);
+              if (isNaN(numHps)) continue;
+              sheet.cell(6, update.col + 1).value(numHps);
               if (update.dateStr) {
                  const d = new Date(update.dateStr);
                  if (!isNaN(d.getTime())) sheet.cell(7, update.col + 1).value(XlsxPopulate.dateToNumber(d));
               } else if (update.dateStr === '') {
                  sheet.cell(7, update.col + 1).value(null);
               }
-              if (update.label) sheet.cell(8, update.col + 1).value(update.label);
+              if (update.label && update.col !== 45 && update.col !== 46 && update.col !== 47) {
+                sheet.cell(8, update.col + 1).value(update.label);
+              }
             }
           }
         }
@@ -2055,6 +2255,11 @@ app.put('/api/teacher/class/:filename/headers', requireAuth(['teacher']), async 
       }
     }
 
+    const calcPr = workbook._node.children.find(c => c.name === 'calcPr');
+    if (calcPr) {
+      calcPr.attributes.fullCalcOnLoad = 1;
+      calcPr.attributes.forceFullCalc = 1;
+    }
     await workbook.toFileAsync(fpath);
     loadAllData();
     res.json({ success: true });
@@ -2098,7 +2303,8 @@ app.put('/api/teacher/class/:filename/student/:studentNo', requireAuth(['teacher
         if (update.termName === 'Attendance') {
           c.value((update.value === '' || update.value === null) ? null : update.value);
         } else {
-          c.value((update.value === '' || update.value === null) ? null : Number(update.value));
+          const numVal = (update.value === '' || update.value === null) ? null : Number(update.value);
+          c.value(numVal !== null && isNaN(numVal) ? null : numVal);
         }
       }
     }
@@ -2125,8 +2331,10 @@ app.put('/api/teacher/class/:filename/settings', requireAuth(['teacher']), (req,
 });
 
 app.get('/api/teacher/download/:filename', requireAuth(['teacher']), (req, res) => {
+  const teacherId = req.session.userId;
   const filename = req.params.filename;
-  if (filename.includes('..') || filename.includes('/')) return res.status(400).send('Invalid');
+  if (!isSafeFilename(filename)) return res.status(400).send('Invalid');
+  if (!teachersConfig[teacherId]?.files?.includes(filename)) return res.status(403).send('Forbidden');
   const fp = path.join(GRADES_DIR, filename);
   if (fs.existsSync(fp)) res.download(fp);
   else res.status(404).send('Not found');
@@ -2323,18 +2531,24 @@ app.get('/api/admin/templates', requireAuth(['admin']), (req, res) => {
 app.post('/api/admin/templates/upload', requireAuth(['admin']), uploadTemplate.single('template'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
   try {
+    const fname = req.file.filename;
+    if (!isSafeFilename(fname)) {
+      if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+      return res.status(400).json({ error: 'Invalid filename.' });
+    }
     const wb = XLSX.readFile(req.file.path);
     const type = detectWorkbookType(wb);
     if (!type) {
       fs.unlinkSync(req.file.path);
       return res.status(400).json({ error: 'Invalid template format. Must be either High School template (Data Input, Term 1, etc.) or Tertiary template (Settings, Input, PRELIMS, etc.).' });
     }
-    const finalPath = path.join(TEMPLATES_DIR, req.file.filename);
-    if (fs.existsSync(finalPath) && finalPath !== req.file.path) {
-      const histPath = path.join(TEMPLATES_HISTORY_DIR, `${Date.now()}_${req.file.filename}`);
-      fs.renameSync(finalPath, histPath);
-      fs.renameSync(req.file.path, finalPath);
+    const finalPath = path.join(TEMPLATES_DIR, fname);
+    if (fs.existsSync(finalPath)) {
+      const histPath = path.join(TEMPLATES_HISTORY_DIR, `${Date.now()}_${fname}`);
+      fs.copyFileSync(finalPath, histPath);
     }
+    fs.copyFileSync(req.file.path, finalPath);
+    fs.unlinkSync(req.file.path);
     res.json({ success: true, message: 'Template uploaded successfully.' });
   } catch (err) {
     if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
@@ -2344,6 +2558,7 @@ app.post('/api/admin/templates/upload', requireAuth(['admin']), uploadTemplate.s
 
 app.post('/api/admin/templates/revert/:filename', requireAuth(['admin']), (req, res) => {
   const filename = req.params.filename;
+  if (!isSafeFilename(filename)) return res.status(400).json({ error: 'Invalid filename.' });
   const histFiles = fs.readdirSync(TEMPLATES_HISTORY_DIR)
     .filter(f => f.endsWith(`_${filename}`)).sort((a, b) => b.localeCompare(a));
   if (histFiles.length === 0) return res.status(404).json({ error: 'No history found.' });
@@ -2355,7 +2570,7 @@ app.post('/api/admin/templates/revert/:filename', requireAuth(['admin']), (req, 
 
 app.delete('/api/admin/templates/:filename', requireAuth(['admin']), (req, res) => {
   const filename = req.params.filename;
-  if (filename.includes('..') || filename.includes('/')) return res.status(400).json({ error: 'Invalid filename.' });
+  if (!isSafeFilename(filename)) return res.status(400).json({ error: 'Invalid filename.' });
   const fp = path.join(TEMPLATES_DIR, filename);
   if (fs.existsSync(fp)) { fs.unlinkSync(fp); res.json({ success: true }); }
   else res.status(404).json({ error: 'Not found.' });
@@ -2363,7 +2578,7 @@ app.delete('/api/admin/templates/:filename', requireAuth(['admin']), (req, res) 
 
 app.get('/api/admin/templates/download/:filename', requireAuth(['admin']), (req, res) => {
   const filename = req.params.filename;
-  if (filename.includes('..') || filename.includes('/')) return res.status(400).send('Invalid');
+  if (!isSafeFilename(filename)) return res.status(400).send('Invalid');
   const fp = path.join(TEMPLATES_DIR, filename);
   if (fs.existsSync(fp)) res.download(fp);
   else res.status(404).send('Not found');
@@ -2402,6 +2617,30 @@ app.put('/api/admin/teachers/:username', requireAuth(['admin']), (req, res) => {
     if (teachersConfig[newUsername]) return res.status(409).json({ error: 'New username already taken.' });
     teachersConfig[newUsername] = { ...teachersConfig[username], username: newUsername };
     delete teachersConfig[username];
+
+    if (accountStatusConfig[username] !== undefined) {
+      accountStatusConfig[newUsername] = accountStatusConfig[username];
+      delete accountStatusConfig[username];
+      saveJSON(ACCOUNT_STATUS_FILE, accountStatusConfig);
+    }
+
+    let delUpdated = false;
+    deletionRequests.forEach(r => {
+      if (r.teacherId === username) {
+        r.teacherId = newUsername;
+        delUpdated = true;
+      }
+    });
+    if (delUpdated) saveJSON(DELETION_REQUESTS_FILE, deletionRequests);
+
+    let sessUpdated = false;
+    Object.values(sessions).forEach(s => {
+      if (s.role === 'teacher' && s.userId === username) {
+        s.userId = newUsername;
+        sessUpdated = true;
+      }
+    });
+    if (sessUpdated) saveJSON(SESSIONS_FILE, sessions);
   }
   saveJSON(TEACHERS_FILE, teachersConfig);
   res.json({ success: true });
@@ -2422,7 +2661,7 @@ app.get('/api/admin/teacher/:username/classes', requireAuth(['admin']), (req, re
   const files = (teacher.files || []).filter(f => fs.existsSync(path.join(GRADES_DIR, f)));
   const classes = files.map(f => {
     const studentCount = Object.values(studentsMap).filter(d => d.subjects.some(s => s.info.fileName === f)).length;
-    let info = { fileName: f };
+    let info = classMetaByFile[f] ? { ...classMetaByFile[f] } : { fileName: f };
     for (const d of Object.values(studentsMap)) {
       const sub = d.subjects.find(s => s.info.fileName === f);
       if (sub) { info = sub.info; break; }
@@ -2508,9 +2747,6 @@ app.post('/api/admin/sync', requireAuth(['admin']), (req, res) => {
 // ══════════════════════════════════════════════════════════════════════════════
 //  CLOUD SYNCHRONIZATION SYSTEM (Offline <-> AWS Cloud)
 // ══════════════════════════════════════════════════════════════════════════════
-
-const DEFAULT_CLOUD_URL = 'http://16.59.47.134';
-const DEFAULT_SYNC_SECRET = 'gradeportal-secure-cloud-sync-key-2026';
 
 // 1. Cloud Status Endpoint (Probed by offline app to check if AWS is online)
 app.get('/api/sync/cloud-status', (req, res) => {
@@ -2609,6 +2845,7 @@ app.post('/api/sync/receive-push', (req, res) => {
     files.forEach(item => {
       if (item && item.filename && item.contentBase64) {
         const safeName = path.basename(item.filename);
+        if (!safeName.toLowerCase().endsWith('.xlsx')) return;
         const targetPath = path.join(GRADES_DIR, safeName);
         if (fs.existsSync(targetPath)) {
           const backupPath = path.join(GRADES_HISTORY_DIR, `${Date.now()}_${safeName}`);
@@ -2934,6 +3171,7 @@ app.post('/api/sync/pull-from-cloud', requireAuth(['admin', 'teacher']), async (
     result.files.forEach(item => {
       if (item && item.filename && item.contentBase64) {
         const safeName = path.basename(item.filename);
+        if (!safeName.toLowerCase().endsWith('.xlsx')) return;
         const targetPath = path.join(GRADES_DIR, safeName);
         if (fs.existsSync(targetPath)) {
           const backupPath = path.join(GRADES_HISTORY_DIR, `${Date.now()}_${safeName}`);
@@ -3051,8 +3289,13 @@ app.get('/api/admin/backup', requireAuth(['admin']), (req, res) => {
   logActivity('admin', 'admin', 'Backup', 'Downloaded system backup', {}, req);
   res.attachment(`GradePortal_Backup_${Date.now()}.zip`);
   const archive = archiver('zip', { zlib: { level: 9 } });
+  archive.on('error', err => {
+    console.error('Backup archive error:', err);
+    if (!res.headersSent) res.status(500).json({ error: err.message });
+    else res.end();
+  });
   archive.pipe(res);
-  const files = [SETTINGS_FILE, TEACHERS_FILE, PASSWORDS_FILE, STUDENT_PROFILES_FILE, CLASS_SETTINGS_FILE, SESSIONS_FILE, ACCOUNT_STATUS_FILE, ACTIVITY_LOGS_FILE];
+  const files = [SETTINGS_FILE, TEACHERS_FILE, PASSWORDS_FILE, STUDENT_PROFILES_FILE, CLASS_SETTINGS_FILE, SESSIONS_FILE, ACCOUNT_STATUS_FILE, ACTIVITY_LOGS_FILE, DELETION_REQUESTS_FILE];
   files.forEach(f => {
     if (fs.existsSync(f)) archive.file(f, { name: path.basename(f) });
   });
@@ -3159,6 +3402,9 @@ app.post('/api/admin/sessions/clean-expired', requireAuth(['admin']), (req, res)
 
 app.post('/api/admin/impersonate/:role/:id', requireAuth(['admin']), (req, res) => {
   const { role, id } = req.params;
+  if (role !== 'teacher' && role !== 'student') {
+    return res.status(400).json({ error: 'Invalid role for impersonation.' });
+  }
   let targetUser = null;
   let meta = {};
   if (role === 'teacher') {
@@ -3168,7 +3414,10 @@ app.post('/api/admin/impersonate/:role/:id', requireAuth(['admin']), (req, res) 
     targetUser = studentsMap[id] || studentsMap['0' + id] || studentsMap[id.replace(/^0+/, '')];
     if (targetUser) meta = { name: targetUser.name };
   }
-  const targetId = targetUser?.studentNo || targetUser?.username || id;
+  if (!targetUser) {
+    return res.status(404).json({ error: 'User not found.' });
+  }
+  const targetId = targetUser.studentNo || targetUser.username || id;
   logActivity('admin', 'admin', 'Impersonate', `Impersonated ${role} ${targetId}`, {}, req);
   const token = createSession(targetId, role, meta, req);
   res.json({ success: true, token, user: { id: targetId, name: meta.name || targetId } });
@@ -3204,6 +3453,14 @@ app.put('/api/admin/users/:id/status', requireAuth(['admin']), (req, res) => {
     });
   }
   res.json({ success: true });
+});
+
+// JSON Error Handler (e.g. Multer upload filter / size errors)
+app.use((err, req, res, next) => {
+  if (!err) return next();
+  console.error('Express error:', err);
+  const status = err.status || (err.code === 'LIMIT_FILE_SIZE' ? 400 : 500);
+  res.status(status).json({ error: err.message || 'Internal server error' });
 });
 
 // ─── Frontend Integration ───────────────────────────────────────────────────

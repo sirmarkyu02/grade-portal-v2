@@ -1,5 +1,5 @@
 import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
-import { BrowserRouter, Routes, Route, Navigate } from 'react-router-dom';
+import { BrowserRouter, Routes, Route, Navigate, useLocation } from 'react-router-dom';
 import { Toaster, toast } from 'react-hot-toast';
 import { Shield, RotateCcw } from 'lucide-react';
 import './index.css';
@@ -215,16 +215,17 @@ function AuthProvider({ children }) {
 
 function ProtectedRoute({ children, allowedRoles }) {
   const { role, loading, user, isImpersonating } = useAuth();
+  const location = useLocation();
   if (loading) return <PageLoader />;
   if (!role) return <Navigate to="/login" replace />;
   if (allowedRoles && !allowedRoles.includes(role)) return <Navigate to="/" replace />;
 
   // Enforce onboarding for normal students (impersonating admin always bypasses onboarding)
-  if (role === 'student' && user && !user.onboarded && !isImpersonating && window.location.pathname !== '/onboarding') {
+  if (role === 'student' && user && !user.onboarded && !isImpersonating && location.pathname !== '/onboarding') {
     return <Navigate to="/onboarding" replace />;
   }
   // Prevent onboarded students and impersonating admins from accessing the onboarding page
-  if (role === 'student' && (user?.onboarded || isImpersonating) && window.location.pathname === '/onboarding') {
+  if (role === 'student' && (user?.onboarded || isImpersonating) && location.pathname === '/onboarding') {
     return <Navigate to="/student" replace />;
   }
   
@@ -266,6 +267,13 @@ function ImpersonationBanner() {
   const { isImpersonating, impersonateInfo, exitImpersonation } = useAuth();
   const [exiting, setExiting] = useState(false);
 
+  const handleExit = useCallback(async () => {
+    if (exiting) return;
+    setExiting(true);
+    await exitImpersonation();
+    setExiting(false);
+  }, [exiting, exitImpersonation]);
+
   useEffect(() => {
     if (!isImpersonating) return;
     const handleKeyDown = (e) => {
@@ -277,16 +285,9 @@ function ImpersonationBanner() {
     };
     window.addEventListener('keydown', handleKeyDown);
     return () => window.removeEventListener('keydown', handleKeyDown);
-  }, [isImpersonating, exitImpersonation]);
+  }, [isImpersonating, handleExit]);
 
   if (!isImpersonating) return null;
-
-  const handleExit = async () => {
-    if (exiting) return;
-    setExiting(true);
-    await exitImpersonation();
-    setExiting(false);
-  };
 
   const roleLabel = impersonateInfo?.role === 'teacher' ? 'Teacher' : 'Student';
   const roleBadgeStyle = impersonateInfo?.role === 'teacher' 

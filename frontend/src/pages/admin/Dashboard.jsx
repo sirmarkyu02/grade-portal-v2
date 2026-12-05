@@ -1,9 +1,9 @@
-import React, { useState, useEffect } from 'react';
-import { Routes, Route, useNavigate, useLocation } from 'react-router-dom';
-import { LayoutDashboard, Users, BookOpen, FileUp, Settings, Trash2, Edit3, Plus, Download, RotateCcw, Search, ChevronRight, Eye, EyeOff, BarChart2, RefreshCw, FileSpreadsheet, Cloud, CloudUpload, CloudDownload, ExternalLink, Globe, CheckCircle2, XCircle, MessageSquare } from 'lucide-react';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Routes, Route, Navigate, useNavigate, useLocation } from 'react-router-dom';
+import { LayoutDashboard, Users, BookOpen, FileUp, Settings, Trash2, Edit3, Plus, Download, RotateCcw, Search, ChevronRight, Eye, EyeOff, RefreshCw, FileSpreadsheet, Cloud, CloudUpload, CloudDownload, ExternalLink, Globe, CheckCircle2, XCircle, MessageSquare } from 'lucide-react';
 import { AppLayout, PageHeader, GradePill, StatusBadge, EmptyState, LoadingSpinner, Modal, ConfirmModal } from '../../components/Layout';
 import { useAuth } from '../../App';
-import { Shield, Clock, HardDrive, Key, UserCheck, AlertTriangle, Lock, Unlock, ChevronDown, ChevronUp, ShieldCheck, ShieldAlert, X, Check, Calendar, User, FileText, Server, Laptop, Wifi, WifiOff, Copy, ArrowRight, Radio } from 'lucide-react';
+import { Shield, Clock, HardDrive, Key, UserCheck, AlertTriangle, Lock, Unlock, ChevronDown, ChevronUp, ShieldCheck, X, Check, Calendar, User, Server, Laptop, Wifi, Copy, ArrowRight, Activity } from 'lucide-react';
 import api from '../../api';
 import toast from 'react-hot-toast';
 import { useDropzone } from 'react-dropzone';
@@ -100,8 +100,9 @@ function OverviewPage() {
       document.body.appendChild(link);
       link.click();
       link.remove();
+      window.URL.revokeObjectURL(url);
       toast.success('Backup downloaded!', { id: toastId });
-    } catch (err) {
+    } catch {
       toast.error('Failed to download backup.');
     }
   };
@@ -127,16 +128,19 @@ function OverviewPage() {
   const localFilesCount = cloudStatus.localFilesCount || stats?.status?.filesLoaded || 0;
   const cloudStudentsCount = cloudStatus.cloudInfo?.totalStudents;
   const cloudFilesCount = cloudStatus.cloudInfo?.filesLoaded;
-  const hasRosterDiff = cloudStatus.online && cloudStudentsCount !== undefined && cloudStudentsCount !== localStudentsCount;
+  const hasRosterDiff = cloudStatus.online && (
+    (cloudStudentsCount !== undefined && cloudStudentsCount !== localStudentsCount) ||
+    (cloudFilesCount !== undefined && cloudFilesCount !== localFilesCount)
+  );
   const studentDiff = (cloudStudentsCount || 0) - localStudentsCount;
   const filesDiff = (cloudFilesCount || 0) - localFilesCount;
 
   return (
     <div className="page-content fade-in">
       <div className="overview-quick-actions">
-        <a className="btn btn-primary btn-sm overview-action-btn" href="/api/admin/backup" download>
+        <button type="button" className="btn btn-primary btn-sm overview-action-btn" onClick={handleDownloadBackup}>
           <HardDrive size={14} /> <span>Download Backup</span>
-        </a>
+        </button>
         <button className="btn btn-secondary btn-sm overview-action-btn" onClick={handleSync} disabled={syncing}>
           {syncing ? <LoadingSpinner size="sm" /> : <RefreshCw size={14} />} <span>Reload Local</span>
         </button>
@@ -442,7 +446,9 @@ function OverviewPage() {
                   Roster Reconciliation Notice: Local ({localStudentsCount} Students across {localFilesCount} files) vs Cloud ({cloudStudentsCount} Students across {cloudFilesCount} files)
                 </div>
                 <div style={{ fontSize: '0.75rem', color: '#3b82f6', marginTop: 2 }}>
-                  AWS Cloud currently hosts {filesDiff} additional class file{filesDiff > 1 ? 's' : ''} with {studentDiff} extra students (e.g., BSTM 1A). Your local desktop authority is working with {localFilesCount} files ({localStudentsCount} students). To synchronize them locally, use <strong>Pull from AWS</strong>.
+                  {filesDiff > 0 || studentDiff > 0
+                    ? `AWS Cloud currently hosts more records (${cloudFilesCount} files, ${cloudStudentsCount} students) than your local desktop (${localFilesCount} files, ${localStudentsCount} students). To synchronize them locally, use Pull from AWS.`
+                    : `Your local desktop currently hosts more records (${localFilesCount} files, ${localStudentsCount} students) than AWS Cloud (${cloudFilesCount} files, ${cloudStudentsCount} students). To publish them online, use Push to AWS.`}
                 </div>
               </div>
             </div>
@@ -450,10 +456,10 @@ function OverviewPage() {
               type="button"
               className="btn btn-secondary btn-sm"
               style={{ fontSize: '0.75rem', padding: '4px 10px', height: 'auto', background: 'white', borderColor: '#bfdbfe', color: '#1d4ed8' }}
-              onClick={() => { setSyncMode('pull'); setAuthorizedConfirm(false); setSyncModalOpen(true); }}
+              onClick={() => { setSyncMode(filesDiff > 0 || studentDiff > 0 ? 'pull' : 'push'); setAuthorizedConfirm(false); setSyncModalOpen(true); }}
             >
-              <CloudDownload size={12} style={{ marginRight: 4 }} />
-              Pull Remote Classes
+              {filesDiff > 0 || studentDiff > 0 ? <CloudDownload size={12} style={{ marginRight: 4 }} /> : <CloudUpload size={12} style={{ marginRight: 4 }} />}
+              {filesDiff > 0 || studentDiff > 0 ? 'Pull Remote Classes' : 'Push Local Classes'}
             </button>
           </div>
         )}
@@ -893,6 +899,22 @@ function TemplatesPage() {
     finally { setReverting(null); }
   };
 
+  const handleDownloadTemplate = async (name) => {
+    try {
+      const response = await api.get(`/admin/templates/download/${encodeURIComponent(name)}`, { responseType: 'blob' });
+      const url = window.URL.createObjectURL(new Blob([response.data]));
+      const link = document.createElement('a');
+      link.href = url;
+      link.setAttribute('download', name);
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.URL.revokeObjectURL(url);
+    } catch {
+      toast.error('Failed to download template.');
+    }
+  };
+
   return (
     <div className="page-content fade-in">
       <div className="grid-2" style={{ alignItems: 'start', gap: 24 }}>
@@ -929,7 +951,7 @@ function TemplatesPage() {
                       </p>
                     </div>
                     <div style={{ display: 'flex', gap: 8, flexShrink: 0 }}>
-                      <a className="btn btn-secondary btn-sm" href={`/api/admin/templates/download/${encodeURIComponent(t.name)}`} download title="Download Template"><Download size={14} /></a>
+                      <button type="button" className="btn btn-secondary btn-sm" onClick={() => handleDownloadTemplate(t.name)} title="Download Template"><Download size={14} /></button>
                       <button className="btn btn-secondary btn-sm" onClick={() => handleRevert(t.name)} disabled={reverting === t.name} title="Revert to previous version">
                         {reverting === t.name ? <LoadingSpinner /> : <RotateCcw size={14} />}
                       </button>
@@ -967,12 +989,9 @@ function TemplatesPage() {
 
 // ─── Settings Page ─────────────────────────────────────────────────────────────
 function SettingsPage() {
-  const [settings, setSettings] = useState(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [form, setForm] = useState({});
-  const [logs, setLogs] = useState([]);
-  const [sessions, setSessions] = useState({});
   const [activeTab, setActiveTab] = useState('general');
   const [classes, setClasses] = useState([]);
   const [expandedTerms, setExpandedTerms] = useState({});
@@ -981,7 +1000,6 @@ function SettingsPage() {
   const [showSecretKey, setShowSecretKey] = useState(false);
   const [copiedKey, setCopiedKey] = useState(false);
   const [pingTesting, setPingTesting] = useState(false);
-  const [pingResult, setPingResult] = useState(null);
 
   const fetchSyncStatus = async () => {
     const t0 = performance.now();
@@ -997,21 +1015,17 @@ function SettingsPage() {
 
   const testConnection = async () => {
     setPingTesting(true);
-    setPingResult(null);
     const t0 = performance.now();
     try {
       const res = await api.get('/sync/status');
       const latency = Math.round(performance.now() - t0);
-      setPingResult({ success: res.data.online, latency, data: res.data });
       setSyncStatus({ ...res.data, latency });
       if (res.data.online) {
         toast.success(`AWS Cloud is reachable! Latency: ${latency}ms`);
       } else {
         toast.error('AWS Cloud server responded with offline status.');
       }
-    } catch (err) {
-      const latency = Math.round(performance.now() - t0);
-      setPingResult({ success: false, latency, error: err.message });
+    } catch {
       toast.error('Could not reach AWS Cloud server.');
     } finally {
       setPingTesting(false);
@@ -1019,8 +1033,6 @@ function SettingsPage() {
   };
 
   useEffect(() => {
-    api.get('/admin/activity-logs').then(r => setLogs(r.data.logs || []));
-    api.get('/admin/sessions').then(r => setSessions(r.data.sessions || {}));
     api.get('/admin/classes').then(r => setClasses(r.data.classes || []));
     fetchSyncStatus();
   }, []);
@@ -1036,7 +1048,6 @@ function SettingsPage() {
         toast.success(res.data.message || 'Settings synchronized!');
         if (res.data.appliedSettings) {
           setForm(prev => ({ ...prev, ...res.data.appliedSettings, adminPassword: '' }));
-          setSettings(res.data.appliedSettings);
         }
         await fetchSyncStatus();
       } else {
@@ -1049,17 +1060,8 @@ function SettingsPage() {
     }
   };
 
-  const revokeSession = async (token) => {
-    try {
-      await api.delete(`/admin/sessions/${token}`);
-      toast.success('Session revoked');
-      setSessions(s => { const ns = {...s}; delete ns[token]; return ns; });
-    } catch { toast.error('Failed to revoke session'); }
-  };
-
   useEffect(() => {
     api.get('/settings').then(r => { 
-      setSettings(r.data); 
       setForm({ ...r.data, adminPassword: '' }); 
     }).catch(() => toast.error('Failed to load settings.')).finally(() => setLoading(false));
   }, []);
@@ -1072,6 +1074,7 @@ function SettingsPage() {
       const res = await api.put('/settings', payload);
       
       const cloudSync = res.data?.cloudSync;
+      setForm(prev => ({ ...prev, ...(res.data?.settings || {}), adminPassword: '' }));
       if (cloudSync && cloudSync.success) {
         if (cloudSync.action === 'pushed') {
           toast.success('Settings saved and synchronized to AWS Cloud!');
@@ -1079,7 +1082,6 @@ function SettingsPage() {
           toast.success('Settings saved! Newer AWS Cloud settings were synchronized locally.');
           if (cloudSync.appliedSettings) {
             setForm(prev => ({ ...prev, ...cloudSync.appliedSettings, adminPassword: '' }));
-            setSettings(cloudSync.appliedSettings);
           }
         } else {
           toast.success('Settings saved! Offline and Online settings are in sync.');
@@ -1654,7 +1656,7 @@ function SettingsPage() {
                     <input 
                       className="form-input" 
                       type="text" 
-                      value={form.cloudSync?.serverUrl || 'http://16.59.47.134'} 
+                      value={form.cloudSync?.serverUrl ?? 'http://16.59.47.134'} 
                       onChange={e => setForm(f => ({ ...f, cloudSync: { ...(f.cloudSync || {}), serverUrl: e.target.value } }))} 
                       placeholder="e.g. http://16.59.47.134" 
                       style={{ flex: 1, fontFamily: 'var(--font-mono)', fontSize: '0.875rem' }}
@@ -1683,7 +1685,7 @@ function SettingsPage() {
                       <input 
                         className="form-input" 
                         type={showSecretKey ? 'text' : 'password'} 
-                        value={form.cloudSync?.secretKey || 'gradeportal-secure-cloud-sync-key-2026'} 
+                        value={form.cloudSync?.secretKey ?? 'gradeportal-secure-cloud-sync-key-2026'} 
                         onChange={e => setForm(f => ({ ...f, cloudSync: { ...(f.cloudSync || {}), secretKey: e.target.value } }))} 
                         placeholder="Secret synchronization token" 
                         style={{ width: '100%', paddingRight: 40, fontFamily: 'var(--font-mono)', fontSize: '0.875rem' }}
@@ -1777,7 +1779,7 @@ function SettingsPage() {
                     <div style={{ background: 'var(--bg-card)', padding: '10px 12px', borderRadius: 8, border: '1px solid var(--border)' }}>
                       <div style={{ fontSize: '0.7rem', color: 'var(--text-muted)', textTransform: 'uppercase', fontWeight: 600 }}>Enrolled on Cloud</div>
                       <div style={{ fontSize: '0.9rem', fontWeight: 700, color: 'var(--text-main)', marginTop: 2 }}>
-                        {syncStatus?.cloudInfo?.studentsCount !== undefined ? `${syncStatus.cloudInfo.studentsCount} Students` : (syncStatus?.online ? 'Active' : '—')}
+                        {syncStatus?.cloudInfo?.totalStudents !== undefined ? `${syncStatus.cloudInfo.totalStudents} Students` : (syncStatus?.online ? 'Active' : '—')}
                       </div>
                     </div>
                   </div>
@@ -1809,6 +1811,20 @@ function StudentsOverview() {
   const [details, setDetails] = useState(null);
   const [confirmReset, setConfirmReset] = useState(null);
   const [resetting, setResetting] = useState(false);
+  const [showAllStudents, setShowAllStudents] = useState(false);
+
+  const handleSelectStudent = useCallback(async (studentNo) => {
+    setSelectedStudent(studentNo);
+    setDetailsLoading(true);
+    try {
+      const res = await api.get(`/admin/students/${studentNo}`);
+      setDetails(res.data);
+    } catch {
+      toast.error('Failed to load student details.');
+    } finally {
+      setDetailsLoading(false);
+    }
+  }, []);
 
   const fetchStudents = () => {
     api.get('/admin/students').then(r => setStudents(r.data.students || [])).catch(() => {}).finally(() => setLoading(false));
@@ -1826,7 +1842,7 @@ function StudentsOverview() {
       window.addEventListener('grades-synced', handleSync);
       return () => window.removeEventListener('grades-synced', handleSync);
     }
-  }, [selectedStudent]);
+  }, [selectedStudent, handleSelectStudent]);
 
   const toggleStatus = async (s) => {
     try {
@@ -1860,20 +1876,8 @@ function StudentsOverview() {
     }
   };
 
-  const handleSelectStudent = async (studentNo) => {
-    setSelectedStudent(studentNo);
-    setDetailsLoading(true);
-    try {
-      const res = await api.get(`/admin/students/${studentNo}`);
-      setDetails(res.data);
-    } catch {
-      toast.error('Failed to load student details.');
-    } finally {
-      setDetailsLoading(false);
-    }
-  };
-
   const filtered = students.filter(s => s.name.toLowerCase().includes(search.toLowerCase()) || s.studentNo.includes(search));
+  const displayedStudents = showAllStudents ? filtered : filtered.slice(0, 50);
 
   return (
     <>
@@ -1885,11 +1889,12 @@ function StudentsOverview() {
           </div>
         </div>
         {loading ? <div style={{ padding: 24, display: 'flex', justifyContent: 'center' }}><LoadingSpinner /></div> : (
+          <>
           <div className="table-wrapper" style={{ maxHeight: 420, overflow: 'auto' }}>
             <table className="data-table">
               <thead><tr><th>Name</th><th>Student No.</th><th>Status</th><th>Subjects</th><th className="col-actions">Action</th></tr></thead>
               <tbody>
-                {filtered.slice(0, 50).map((s, i) => (
+                {displayedStudents.map((s, i) => (
                   <tr key={i}>
                     <td style={{ fontWeight: 500 }}>{s.name}</td>
                     <td style={{ fontFamily: 'var(--font-mono)', fontSize: '0.8125rem' }}>{s.studentNo}</td>
@@ -1916,6 +1921,15 @@ function StudentsOverview() {
               </tbody>
             </table>
           </div>
+          {filtered.length > 50 && (
+            <div style={{ padding: '10px 16px', borderTop: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', fontSize: '0.8125rem', color: 'var(--text-muted)' }}>
+              <span>Showing {displayedStudents.length} of {filtered.length} students</span>
+              <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowAllStudents(v => !v)}>
+                {showAllStudents ? 'Show First 50' : `Show All ${filtered.length}`}
+              </button>
+            </div>
+          )}
+          </>
         )}
       </div>
 
@@ -2108,7 +2122,7 @@ function DeletionRequestsPage({ onRefreshPending }) {
     'Incorrect class file selected — please re-check'
   ];
 
-  const loadRequests = async () => {
+  const loadRequests = useCallback(async () => {
     setLoading(true);
     try {
       const res = await api.get('/admin/deletion-requests');
@@ -2119,11 +2133,11 @@ function DeletionRequestsPage({ onRefreshPending }) {
     } finally {
       setLoading(false);
     }
-  };
+  }, [onRefreshPending]);
 
   useEffect(() => {
     loadRequests();
-  }, []);
+  }, [loadRequests]);
 
   const handleApprove = async () => {
     if (!selectedApproveReq) return;
@@ -2958,12 +2972,12 @@ export default function AdminDashboard() {
   const page = location.pathname.replace('/admin', '').replace('/', '') || 'overview';
   const [pendingDeletionsCount, setPendingDeletionsCount] = useState(0);
 
-  const loadPendingDeletions = async () => {
+  const loadPendingDeletions = useCallback(async () => {
     try {
       const res = await api.get('/admin/deletion-requests');
       setPendingDeletionsCount(res.data.pendingCount || 0);
     } catch {}
-  };
+  }, []);
 
   useEffect(() => {
     loadPendingDeletions();
@@ -2974,7 +2988,7 @@ export default function AdminDashboard() {
       window.removeEventListener('deletion-requests-updated', handleUpdate);
       window.removeEventListener('grades-synced', handleUpdate);
     };
-  }, []);
+  }, [loadPendingDeletions]);
 
   const nav = [
     { type: 'section', label: 'Dashboard' },
@@ -3003,6 +3017,7 @@ export default function AdminDashboard() {
         <Route path="/students" element={<><PageHeader title="Students Overview" subtitle="View and manage students" /><div className="page-content fade-in"><div className="card"><div className="card-header"><h3 style={{ fontSize: '1rem' }}>Students Overview</h3></div><StudentsOverview /></div></div></>} />
         <Route path="/templates" element={<><PageHeader title="Grade Templates" subtitle="Manage Excel grade sheet templates for teachers" /><TemplatesPage /></>} />
         <Route path="/settings" element={<><PageHeader title="Settings" subtitle="Configure portal settings and visibility" /><SettingsPage /></>} />
+        <Route path="*" element={<Navigate to="/admin" replace />} />
       </Routes>
     </AppLayout>
   );

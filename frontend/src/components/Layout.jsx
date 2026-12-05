@@ -2,6 +2,7 @@ import React, { useState, useEffect, useRef } from 'react';
 import { GraduationCap, LogOut, Menu, X, RotateCcw, UserCheck } from 'lucide-react';
 import { useAuth } from '../App';
 import { UiInlineSwitcher, UiHeaderButton } from './UiSwitcher';
+import api from '../api';
 import toast from 'react-hot-toast';
 
 export function AppLayout({ children, navItems, role }) {
@@ -10,7 +11,7 @@ export function AppLayout({ children, navItems, role }) {
   const [portalName, setPortalName] = useState('Grade Portal');
 
   useEffect(() => {
-    import('../api').then(m => m.default.get('/settings/public')).then(r => setPortalName(r.data.portalName || 'Grade Portal')).catch(() => {});
+    api.get('/settings/public').then(r => setPortalName(r.data.portalName || 'Grade Portal')).catch(() => {});
   }, []);
 
   const handleLogout = async () => {
@@ -220,7 +221,6 @@ export function StatusBadge({ status }) {
   const isPassed = s.includes('pass') || s === 'passed';
   const isHidden = s.includes('hidden') || s.includes('tba') || s.includes('progress');
   const isIncomplete = s.includes('incomplete') || s === 'inc';
-  const isDropped = s.includes('dropped') || s === 'drp';
   const badgeClass = isPassed ? 'badge-success' : isHidden ? 'badge-neutral' : isIncomplete ? 'badge-warning' : 'badge-error';
   const icon = isPassed ? '✓' : isHidden ? '🕒' : isIncomplete ? '⚠️' : '✕';
   return (

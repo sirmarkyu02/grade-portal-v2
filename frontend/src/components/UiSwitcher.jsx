@@ -1,12 +1,12 @@
 import React, { useState } from 'react';
-import { Sparkles, Layers, Sliders, Check } from 'lucide-react';
+import { Sparkles, Layers, Sliders } from 'lucide-react';
 import { useUiTheme } from '../context/UiThemeContext';
 
 /**
  * Floating Quick Toggle Widget (Rendered in root App layout)
  */
 export function UiFloatingSwitcher() {
-  const { uiMode, setUiMode, isModern } = useUiTheme();
+  const { setUiMode, isModern } = useUiTheme();
   const [collapsed, setCollapsed] = useState(false);
 
   return (
@@ -70,7 +70,7 @@ export function UiFloatingSwitcher() {
  * Inline Segmented Switcher (Can be placed in Sidebar, Page Headers, or Settings)
  */
 export function UiInlineSwitcher({ size = 'md', className = '', compact = false }) {
-  const { uiMode, setUiMode, isModern } = useUiTheme();
+  const { setUiMode, isModern } = useUiTheme();
 
   return (
     <div className={`ui-segmented-switcher size-${size} ${className}`} role="radiogroup" aria-label="Select UI Version">
