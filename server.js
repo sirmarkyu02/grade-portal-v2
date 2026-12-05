@@ -1827,8 +1827,20 @@ app.post('/api/teacher/upload', requireAuth(['teacher']), uploadGrade.single('gr
   const teacherId = req.session.userId;
   if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
   try {
-    const fname = req.file.filename;
-    if (!isSafeFilename(fname)) {
+    const origName = path.basename(req.file.originalname || '');
+    const requestedTarget = req.body?.targetFileName ? path.basename(String(req.body.targetFileName).trim()) : '';
+    if (requestedTarget) {
+      if (!isSafeFilename(requestedTarget) || !requestedTarget.toLowerCase().endsWith('.xlsx')) {
+        if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+        return res.status(400).json({ error: 'Invalid target filename.' });
+      }
+      if (!teachersConfig[teacherId]?.files?.includes(requestedTarget)) {
+        if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
+        return res.status(403).json({ error: 'Access denied: Target class does not belong to your account.' });
+      }
+    }
+    const fname = requestedTarget || origName;
+    if (!isSafeFilename(fname) || !fname.toLowerCase().endsWith('.xlsx')) {
       if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
       return res.status(400).json({ error: 'Invalid filename.' });
     }
@@ -1850,7 +1862,7 @@ app.post('/api/teacher/upload', requireAuth(['teacher']), uploadGrade.single('gr
     if (!teachersConfig[teacherId].files.includes(fname)) teachersConfig[teacherId].files.push(fname);
     saveJSON(TEACHERS_FILE, teachersConfig);
     loadAllData();
-    res.json({ success: true, message: 'Grades uploaded successfully.' });
+    res.json({ success: true, message: 'Grades uploaded successfully.', fileName: fname });
   } catch (err) {
     if (req.file && fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
     res.status(500).json({ error: err.message });
@@ -2531,8 +2543,8 @@ app.get('/api/admin/templates', requireAuth(['admin']), (req, res) => {
 app.post('/api/admin/templates/upload', requireAuth(['admin']), uploadTemplate.single('template'), (req, res) => {
   if (!req.file) return res.status(400).json({ error: 'No file uploaded.' });
   try {
-    const fname = req.file.filename;
-    if (!isSafeFilename(fname)) {
+    const fname = path.basename(req.file.originalname || '');
+    if (!isSafeFilename(fname) || !fname.toLowerCase().endsWith('.xlsx')) {
       if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
       return res.status(400).json({ error: 'Invalid filename.' });
     }

@@ -2084,11 +2084,13 @@ function ClassDetailPage({ classInfo, onBack }) {
     setUploadLoading(true);
     try {
       const fd = new FormData();
+      fd.append('targetFileName', classInfo.fileName);
       fd.append('gradesFile', file);
       await api.post('/teacher/upload', fd, { headers: { 'Content-Type': 'multipart/form-data' } });
       toast.success('File re-uploaded successfully!');
       const res = await api.get(`/teacher/class/${encodeURIComponent(classInfo.fileName)}`);
       setClassData(res.data);
+      window.dispatchEvent(new CustomEvent('grades-synced'));
     } catch (err) {
       toast.error(err.response?.data?.error || 'Re-upload failed.');
     } finally { setUploadLoading(false); }
