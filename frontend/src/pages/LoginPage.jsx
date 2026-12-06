@@ -1,8 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate } from 'react-router-dom';
-import { Eye, EyeOff, GraduationCap, BookOpen, Users, Award, Lock, User } from 'lucide-react';
+import { Eye, EyeOff, GraduationCap, BookOpen, Users, Award, Lock, User, FolderOpen, Cloud } from 'lucide-react';
 import { useAuth } from '../App';
 import { UiInlineSwitcher } from '../components/UiSwitcher';
+import toast from 'react-hot-toast';
 import api from '../api';
 
 export default function LoginPage() {
@@ -15,8 +16,12 @@ export default function LoginPage() {
   const [error, setError] = useState('');
   const [portalName, setPortalName] = useState('Grade Portal');
   const [schoolName, setSchoolName] = useState('');
+  const [desktopStatus, setDesktopStatus] = useState(null);
+  const [cloudSyncing, setCloudSyncing] = useState(false);
+  const isDesktop = Boolean(typeof window !== 'undefined' && window.desktopAPI?.isDesktop);
 
   useEffect(() => {
+    let active = true;
     if (role) {
       if (role === 'student') {
          // Let App.jsx ProtectedRoute handle the onboarding redirect if they go to /student
@@ -25,11 +30,32 @@ export default function LoginPage() {
          navigate(role === 'teacher' ? '/teacher' : '/admin');
       }
     }
-    api.get('/settings/public').then(r => {
-      setPortalName(r.data.portalName || 'Grade Portal');
-      setSchoolName(r.data.schoolName || '');
-    }).catch(() => {});
-  }, [role, navigate]);
+    const fetchMeta = () => {
+      api.get('/settings/public').then(r => {
+        if (!active) return;
+        setPortalName(r.data.portalName || 'Grade Portal');
+        setSchoolName(r.data.schoolName || '');
+      }).catch(() => {});
+      if (isDesktop && window.desktopAPI?.getInfo) {
+        window.desktopAPI.getInfo().then(d => {
+          if (active) setDesktopStatus(d);
+        }).catch(() => {});
+      }
+    };
+    fetchMeta();
+    const offStatus = isDesktop
+      ? window.desktopAPI?.onStatusUpdate?.((payload) => {
+          if (active) setDesktopStatus(prev => ({ ...(prev || {}), ...payload }));
+        })
+      : null;
+    const onSynced = () => fetchMeta();
+    window.addEventListener('grades-synced', onSynced);
+    return () => {
+      active = false;
+      if (typeof offStatus === 'function') offStatus();
+      window.removeEventListener('grades-synced', onSynced);
+    };
+  }, [role, navigate, isDesktop]);
 
   const handleSubmit = async (e) => {
     e.preventDefault();
@@ -172,11 +198,59 @@ export default function LoginPage() {
             </button>
           </form>
 
-          <div style={{ marginTop: 24, padding: 16, background: 'var(--grad-soft)', borderRadius: 10, border: '1px solid var(--violet-200)' }}>
+          <div style={{ marginTop: 24, padding: 16, background: 'var(--grad-soft)', borderRadius: 12, border: '1px solid var(--violet-200)' }}>
             <p style={{ fontSize: '0.8125rem', color: 'var(--text-secondary)', lineHeight: 1.7, fontWeight: 500 }}>
               <strong>Default password:</strong> your Student Number (e.g. 02000500651).<br />
               You'll be asked to set a personalized password on your first login.
             </p>
+            {isDesktop && (
+              <div style={{ marginTop: 12, paddingTop: 10, borderTop: '1px solid var(--border)', display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 8, flexWrap: 'wrap' }}>
+                <span style={{ fontSize: '0.75rem', fontWeight: 600, color: desktopStatus?.cloudOnline ? '#047857' : 'var(--violet-700)', display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <span style={{
+                    width: 7, height: 7, borderRadius: '50%',
+                    background: desktopStatus?.cloudOnline ? '#10b981' : '#f59e0b',
+                    boxShadow: desktopStatus?.cloudOnline ? '0 0 6px rgba(16, 185, 129, 0.7)' : '0 0 6px rgba(245, 158, 11, 0.7)'
+                  }} />
+                  {desktopStatus?.cloudOnline
+                    ? `Cloud Synced • ${desktopStatus.totalStudents ?? 0} students • ${desktopStatus.teachersCount ?? 0} teachers`
+                    : `Offline Mode • ${desktopStatus?.totalStudents ?? 0} students cached`}
+                </span>
+                <div style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    disabled={cloudSyncing}
+                    onClick={async () => {
+                      if (!window.desktopAPI?.syncCloud || cloudSyncing) return;
+                      setCloudSyncing(true);
+                      try {
+                        const res = await window.desktopAPI.syncCloud();
+                        setDesktopStatus(prev => ({ ...(prev || {}), ...res }));
+                        window.dispatchEvent(new CustomEvent('grades-synced'));
+                        if (res?.ok) {
+                          toast.success(`Synced ${res.totalStudents ?? 0} students & ${res.teachersCount ?? 0} teachers!`);
+                        } else {
+                          toast.error(res?.error || 'Unable to reach Cloud Server.');
+                        }
+                      } finally {
+                        setCloudSyncing(false);
+                      }
+                    }}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  >
+                    <Cloud size={12} className={cloudSyncing ? 'spin' : ''} /> {cloudSyncing ? 'Syncing...' : 'Sync Cloud'}
+                  </button>
+                  <button
+                    type="button"
+                    className="btn btn-secondary btn-xs"
+                    onClick={() => window.desktopAPI?.openGradesFolder?.()}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 5 }}
+                  >
+                    <FolderOpen size={12} /> Grades
+                  </button>
+                </div>
+              </div>
+            )}
           </div>
 
           <p style={{ textAlign: 'center', fontSize: '0.75rem', color: 'var(--text-muted)', marginTop: 24 }}>

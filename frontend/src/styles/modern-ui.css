@@ -763,19 +763,19 @@ body.ui-modern .modal-footer {
   top: 18px;
   right: 22px;
   z-index: 10;
-  opacity: 0.38;
+  opacity: 0.78;
   transition: opacity 0.25s ease, transform 0.2s ease;
 }
 
 .login-theme-toggle-wrap:hover,
 .login-theme-toggle-wrap:focus-within {
-  opacity: 0.95;
+  opacity: 1;
   transform: translateY(-1px);
 }
 
 .ui-segmented-switcher.login-theme-switcher {
-  background: rgba(241, 245, 249, 0.6);
-  border: 1px solid rgba(226, 232, 240, 0.7);
+  background: rgba(241, 245, 249, 0.85);
+  border: 1px solid rgba(226, 232, 240, 0.9);
   box-shadow: none;
   padding: 2px;
   border-radius: 999px;
@@ -784,22 +784,22 @@ body.ui-modern .modal-footer {
 }
 
 .ui-segmented-switcher.login-theme-switcher .ui-segment-btn {
-  padding: 3px 8px;
+  padding: 3px 9px;
   font-size: 0.6875rem;
   font-weight: 500;
-  color: #94a3b8;
+  color: #64748b;
   border-radius: 999px;
   gap: 4px;
 }
 
 .ui-segmented-switcher.login-theme-switcher .ui-segment-btn:hover {
-  color: #475569;
+  color: #334155;
 }
 
 .ui-segmented-switcher.login-theme-switcher .ui-segment-btn.active {
   background: #ffffff;
-  color: #475569;
-  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.08);
+  color: #4f46e5;
+  box-shadow: 0 1px 3px rgba(15, 23, 42, 0.1);
   font-weight: 600;
 }
 
@@ -1145,6 +1145,53 @@ body.ui-modern .cloud-transfer-box {
     border: 1px solid rgba(226, 232, 240, 0.85) !important;
     box-shadow: 0 4px 16px rgba(15, 23, 42, 0.03), inset 0 1px 1px rgba(255, 255, 255, 0.9) !important;
   }
+}
+
+/* ─── Nova Modern Desktop Titlebar & Tactile Surface Polish ───────────────── */
+body.ui-modern .desktop-titlebar {
+  background: rgba(255, 255, 255, 0.86);
+  backdrop-filter: blur(22px) saturate(160%);
+  -webkit-backdrop-filter: blur(22px) saturate(160%);
+  border-bottom: 1px solid rgba(226, 232, 240, 0.85);
+}
+
+body.ui-modern .desktop-edition-chip {
+  background: linear-gradient(135deg, #eef2ff 0%, #f5f3ff 100%);
+  color: #4f46e5;
+  border-color: rgba(165, 180, 252, 0.7);
+}
+
+body.ui-modern .desktop-status-pill {
+  background: rgba(248, 250, 252, 0.9);
+  border-color: rgba(226, 232, 240, 0.9);
+  color: #334155;
+}
+
+body.ui-modern .desktop-titlebar-btn {
+  background: rgba(255, 255, 255, 0.8);
+  border-color: rgba(226, 232, 240, 0.9);
+  color: #475569;
+}
+
+body.ui-modern .desktop-titlebar-btn.accent {
+  background: linear-gradient(135deg, #eef2ff 0%, #ede9fe 100%);
+  border-color: rgba(165, 180, 252, 0.8);
+  color: #4f46e5;
+}
+
+body.ui-modern .desktop-titlebar-btn:hover:not(:disabled) {
+  background: #ffffff;
+  color: #4f46e5;
+  border-color: rgba(99, 102, 241, 0.45);
+}
+
+body.ui-modern .login-right {
+  background: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 250, 252, 0.98) 100%);
+}
+
+body.ui-modern .card,
+body.ui-modern .stat-card {
+  will-change: transform;
 }
 
 

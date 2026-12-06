@@ -5,6 +5,7 @@ import { Shield, RotateCcw } from 'lucide-react';
 import './index.css';
 import './styles/modern-ui.css';
 import { UiThemeProvider } from './context/UiThemeContext';
+import DesktopTitlebar from './components/DesktopTitlebar';
 
 import LoginPage from './pages/LoginPage';
 import OnboardingPage from './pages/OnboardingPage';
@@ -376,10 +377,12 @@ export default function App() {
     <BrowserRouter>
       <UiThemeProvider>
         <AuthProvider>
+          <DesktopTitlebar />
           <ThemeApplier />
           <ImpersonationBanner />
           <Toaster
             position="top-right"
+            containerStyle={{ top: 'calc(16px + var(--desktop-bar-height))' }}
             toastOptions={{
               duration: 3500,
               style: { fontFamily: 'var(--font-sans)', fontSize: '0.875rem', fontWeight: 500, borderRadius: 10, boxShadow: 'var(--shadow-md)', border: '1px solid var(--border)' },

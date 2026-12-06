@@ -1,3 +1,4 @@
+const http = require('http');
 const express = require('express');
 const cors = require('cors');
 const XLSX = require('xlsx');
@@ -47,14 +48,15 @@ Cell.prototype.toXml = function() {
 };
 
 const app = express();
-const PORT = 3001;
+const PORT = Number(process.env.GRADE_PORTAL_PORT || 3001);
 
 const DEFAULT_CLOUD_URL = 'http://16.59.47.134';
 const DEFAULT_SYNC_SECRET = 'gradeportal-secure-cloud-sync-key-2026';
 
 
 // ─── Directory Paths ────────────────────────────────────────────────────────
-const ROOT = __dirname;
+const ROOT = process.env.GRADE_PORTAL_DATA_DIR || __dirname;
+const FRONTEND_DIST = process.env.GRADE_PORTAL_DIST_DIR || path.join(__dirname, 'frontend', 'dist');
 const GRADES_DIR = path.join(ROOT, 'Grades');
 const GRADES_HISTORY_DIR = path.join(ROOT, 'Grades_History');
 const TEMPLATES_DIR = path.join(ROOT, 'Templates');
@@ -96,6 +98,15 @@ let activityLogs = [];
 let deletionRequests = [];
 let classMetaByFile = {};
 let lastSync = null;
+let lastCloudSyncInfo = {
+  online: false,
+  cloudUrl: DEFAULT_CLOUD_URL,
+  lastSync: null,
+  teachersCount: 0,
+  error: null
+};
+let activeServerPort = null;
+let activeCloudSyncPromise = null;
 
 // ─── File Loaders ────────────────────────────────────────────────────────────
 function loadJSON(filePath, defaultVal = {}) {
@@ -113,6 +124,45 @@ function loadJSON(filePath, defaultVal = {}) {
 
 function saveJSON(filePath, data) {
   fs.writeFileSync(filePath, JSON.stringify(data, null, 2));
+}
+
+function getLatestAccountsUpdatedAt() {
+  if (settingsConfig.accountsUpdatedAt) return settingsConfig.accountsUpdatedAt;
+  let latestMs = new Date(settingsConfig.updatedAt || 0).getTime() || 0;
+  for (const fp of [TEACHERS_FILE, PASSWORDS_FILE, STUDENT_PROFILES_FILE, ACCOUNT_STATUS_FILE]) {
+    try {
+      if (fs.existsSync(fp)) {
+        const mtimeMs = fs.statSync(fp).mtimeMs;
+        if (mtimeMs > latestMs) latestMs = mtimeMs;
+      }
+    } catch {}
+  }
+  return new Date(latestMs || Date.now()).toISOString();
+}
+
+function stampAccountsUpdated() {
+  settingsConfig.accountsUpdatedAt = new Date().toISOString();
+  saveJSON(SETTINGS_FILE, settingsConfig);
+}
+
+function getServerStatusSnapshot() {
+  const filesLoaded = fs.existsSync(GRADES_DIR)
+    ? fs.readdirSync(GRADES_DIR).filter(f => f.endsWith('.xlsx')).length
+    : 0;
+  return {
+    ok: true,
+    version: '2.0.0',
+    developer: 'Sir Markyu',
+    totalStudents: Object.keys(studentsMap).length,
+    filesLoaded,
+    teachersCount: Object.keys(teachersConfig).length,
+    lastSync: settingsConfig.cloudSync?.lastSync || lastSync || null,
+    cloudOnline: Boolean(lastCloudSyncInfo.online),
+    cloudUrl: settingsConfig.cloudSync?.serverUrl || DEFAULT_CLOUD_URL,
+    cloudError: lastCloudSyncInfo.error || null,
+    dataDir: ROOT,
+    gradesDir: GRADES_DIR
+  };
 }
 
 function reloadConfigFiles() {
@@ -144,13 +194,15 @@ function reloadAll() {
   activityLogs = loadJSON(ACTIVITY_LOGS_FILE, []);
 }
 
-reloadAll();
-
-// Watch config files without clobbering in-memory session activity
-[SETTINGS_FILE, TEACHERS_FILE, PASSWORDS_FILE, STUDENT_PROFILES_FILE, CLASS_SETTINGS_FILE, ACCOUNT_STATUS_FILE, DELETION_REQUESTS_FILE].forEach(f => {
-  chokidar.watch(f, { persistent: true, ignoreInitial: true, awaitWriteFinish: { stabilityThreshold: 500 } })
-    .on('change', () => reloadConfigFiles());
-});
+let activeWatchers = [];
+function startConfigWatchers() {
+  const cfgFiles = [SETTINGS_FILE, TEACHERS_FILE, PASSWORDS_FILE, STUDENT_PROFILES_FILE, CLASS_SETTINGS_FILE, ACCOUNT_STATUS_FILE, DELETION_REQUESTS_FILE];
+  cfgFiles.forEach(f => {
+    const w = chokidar.watch(f, { persistent: true, ignoreInitial: true, awaitWriteFinish: { stabilityThreshold: 500 } })
+      .on('change', () => reloadConfigFiles());
+    activeWatchers.push(w);
+  });
+}
 
 // ─── Session Management & Device Parsing ──────────────────────────────────────
 function getClientDetails(req) {
@@ -1125,10 +1177,12 @@ function loadAllData() {
   console.log(`  ✅ Loaded ${Object.keys(studentsMap).length} students from ${files.length} files`);
 }
 
-loadAllData();
-
-const watcher = chokidar.watch(GRADES_DIR, { ignored: /~\$/, persistent: true, ignoreInitial: true, awaitWriteFinish: { stabilityThreshold: 2000, pollInterval: 500 } });
-watcher.on('change', loadAllData).on('add', loadAllData).on('unlink', loadAllData);
+function startGradesWatcher() {
+  const w = chokidar.watch(GRADES_DIR, { ignored: /~\$/, persistent: true, ignoreInitial: true, awaitWriteFinish: { stabilityThreshold: 2000, pollInterval: 500 } });
+  w.on('change', loadAllData).on('add', loadAllData).on('unlink', loadAllData);
+  activeWatchers.push(w);
+  return w;
+}
 
 // ─── Multer Config ───────────────────────────────────────────────────────────
 const tmpXlsxStorage = multer.diskStorage({
@@ -1153,7 +1207,7 @@ const uploadPhoto = multer({ storage: photoStorage, limits: { fileSize: 5 * 1024
 // ══════════════════════════════════════════════════════════════════════════════
 //  AUTH ROUTES
 // ══════════════════════════════════════════════════════════════════════════════
-app.post('/api/auth/login', (req, res) => {
+app.post('/api/auth/login', async (req, res) => {
   const { userId, password } = req.body;
   if (!userId || !password) return res.status(400).json({ error: 'User ID and password are required.' });
 
@@ -1165,6 +1219,9 @@ app.post('/api/auth/login', (req, res) => {
     id = '0' + id;
   }
 
+  let failureStatus = 404;
+  let failureError = 'User not found. Please check your ID.';
+
   // Admin
   if (id.toLowerCase() === 'admin') {
     if (pw === settingsConfig.adminPassword) {
@@ -1172,45 +1229,65 @@ app.post('/api/auth/login', (req, res) => {
       const token = createSession('admin', 'admin', { name: 'Administrator' }, req);
       return res.json({ success: true, role: 'admin', token, user: { id: 'admin', name: 'Administrator' } });
     }
-    return res.status(401).json({ error: 'Incorrect admin password.' });
-  }
+    failureStatus = 401;
+    failureError = 'Incorrect admin password.';
+  } else {
+    // Teacher
+    const teacherId = Object.keys(teachersConfig).find(tid => tid.toLowerCase() === id.toLowerCase());
+    if (teacherId) {
+      if (accountStatusConfig[teacherId] === 'suspended') {
+        return res.status(403).json({ error: 'Account suspended.' });
+      }
+      const t = teachersConfig[teacherId];
+      if (pw === t.password) {
+        logActivity(teacherId, 'teacher', 'Login', `Teacher ${t.name} logged in`, {}, req);
+        const token = createSession(teacherId, 'teacher', { name: t.name, email: t.email, department: t.department }, req);
+        return res.json({ success: true, role: 'teacher', token, user: { id: teacherId, name: t.name, email: t.email, department: t.department } });
+      }
+      failureStatus = 401;
+      failureError = 'Incorrect password.';
+    } else {
+      // Student
+      const unpaddedId = id.replace(/^0+/, '');
+      const student = studentsMap[id] || studentsMap[unpaddedId];
+      if (student) {
+        const canonicalId = student.studentNo;
+        if (accountStatusConfig[canonicalId] === 'suspended' || accountStatusConfig[unpaddedId] === 'suspended') {
+          return res.status(403).json({ error: 'Account suspended.' });
+        }
 
-  // Teacher
-  const teacherId = Object.keys(teachersConfig).find(tid => tid.toLowerCase() === id.toLowerCase());
-  if (teacherId) {
-    if (accountStatusConfig[teacherId] === 'suspended') return res.status(403).json({ error: 'Account suspended.' });
-    const t = teachersConfig[teacherId];
-    if (pw === t.password) {
-      logActivity(teacherId, 'teacher', 'Login', `Teacher ${t.name} logged in`, {}, req);
-      const token = createSession(teacherId, 'teacher', { name: t.name, email: t.email, department: t.department }, req);
-      return res.json({ success: true, role: 'teacher', token, user: { id: teacherId, name: t.name, email: t.email, department: t.department } });
+        const customPw = passwordsConfig[canonicalId] || passwordsConfig[unpaddedId];
+        const isPwValid = customPw
+          ? (pw === String(customPw))
+          : (pw === canonicalId || pw === unpaddedId || pw === id);
+
+        if (isPwValid) {
+          const profile = studentProfilesConfig[canonicalId] || studentProfilesConfig[unpaddedId] || {};
+          const isOnboarded = !!profile.onboarded;
+          const token = createSession(canonicalId, 'student', { name: student.name }, req);
+          logActivity(canonicalId, 'student', 'Login', `Student ${student.name} logged in`, {}, req);
+          return res.json({ success: true, role: 'student', token, isOnboarded, user: { id: canonicalId, name: student.name, ...profile } });
+        }
+        failureStatus = 401;
+        failureError = 'Incorrect password.';
+      }
     }
-    return res.status(401).json({ error: 'Incorrect password.' });
   }
 
-  // Student
-  const unpaddedId = id.replace(/^0+/, '');
-  const student = studentsMap[id] || studentsMap[unpaddedId];
-  if (!student) return res.status(404).json({ error: 'User not found. Please check your ID.' });
-  const canonicalId = student.studentNo;
-
-  if (accountStatusConfig[canonicalId] === 'suspended' || accountStatusConfig[unpaddedId] === 'suspended') {
-    return res.status(403).json({ error: 'Account suspended.' });
+  // Desktop mode fallback: authenticate directly against live cloud server if local check failed
+  if (
+    process.env.GRADE_PORTAL_DESKTOP === '1' &&
+    process.env.GRADE_PORTAL_DISABLE_AUTO_SYNC !== '1'
+  ) {
+    try {
+      const cloudResult = await tryCloudLoginAndSync(id, pw, req);
+      if (cloudResult) {
+        return res.json(cloudResult);
+      }
+    } catch {}
   }
 
-  const customPw = passwordsConfig[canonicalId] || passwordsConfig[unpaddedId];
-  const isPwValid = customPw
-    ? (pw === String(customPw))
-    : (pw === canonicalId || pw === unpaddedId || pw === id);
-
-  if (!isPwValid) return res.status(401).json({ error: 'Incorrect password.' });
-
-  const profile = studentProfilesConfig[canonicalId] || studentProfilesConfig[unpaddedId] || {};
-  const isOnboarded = !!profile.onboarded;
-  const token = createSession(canonicalId, 'student', { name: student.name }, req);
-  logActivity(canonicalId, 'student', 'Login', `Student ${student.name} logged in`, {}, req);
-
-  res.json({ success: true, role: 'student', token, isOnboarded, user: { id: canonicalId, name: student.name, ...profile } });
+  return res.status(failureStatus).json({ error: failureError });
 });
 
 app.post('/api/auth/logout', (req, res) => {
@@ -1477,7 +1554,10 @@ app.put('/api/settings', requireAuth(['admin']), async (req, res) => {
         : (settingsConfig.cloudSync?.secretKey || DEFAULT_SYNC_SECRET)
     };
   }
-  if (adminPassword && adminPassword.trim()) settingsConfig.adminPassword = adminPassword.trim();
+  if (adminPassword && adminPassword.trim()) {
+    settingsConfig.adminPassword = adminPassword.trim();
+    settingsConfig.accountsUpdatedAt = new Date().toISOString();
+  }
   
   // Set updated timestamp
   settingsConfig.updatedAt = new Date().toISOString();
@@ -1523,6 +1603,7 @@ app.post('/api/student/onboard', requireAuth(['student']), uploadPhoto.single('p
     contactNo, parentName, parentContactNo, address, photo, onboarded: true, onboardedAt: new Date().toISOString()
   };
   saveJSON(STUDENT_PROFILES_FILE, studentProfilesConfig);
+  stampAccountsUpdated();
   res.json({ success: true });
 });
 
@@ -1544,6 +1625,7 @@ app.post('/api/student/change-password', requireAuth(['student']), (req, res) =>
     delete passwordsConfig[unpaddedId];
   }
   saveJSON(PASSWORDS_FILE, passwordsConfig);
+  stampAccountsUpdated();
   res.json({ success: true });
 });
 
@@ -1553,6 +1635,7 @@ app.put('/api/student/profile', requireAuth(['student']), uploadPhoto.single('ph
   const photo = req.file ? `/photos/${req.file.filename}` : (studentProfilesConfig[studentNo]?.photo || null);
   studentProfilesConfig[studentNo] = { ...studentProfilesConfig[studentNo], contactNo, parentName, parentContactNo, address, photo };
   saveJSON(STUDENT_PROFILES_FILE, studentProfilesConfig);
+  stampAccountsUpdated();
   res.json({ success: true });
 });
 
@@ -1861,6 +1944,7 @@ app.post('/api/teacher/upload', requireAuth(['teacher']), uploadGrade.single('gr
     if (!teachersConfig[teacherId].files) teachersConfig[teacherId].files = [];
     if (!teachersConfig[teacherId].files.includes(fname)) teachersConfig[teacherId].files.push(fname);
     saveJSON(TEACHERS_FILE, teachersConfig);
+    stampAccountsUpdated();
     loadAllData();
     res.json({ success: true, message: 'Grades uploaded successfully.', fileName: fname });
   } catch (err) {
@@ -2614,6 +2698,7 @@ app.post('/api/admin/teachers', requireAuth(['admin']), (req, res) => {
   if (teachersConfig[username]) return res.status(409).json({ error: 'Username already taken.' });
   teachersConfig[username] = { username, name, email: email || '', department: department || '', password, files: [], createdAt: new Date().toISOString() };
   saveJSON(TEACHERS_FILE, teachersConfig);
+  stampAccountsUpdated();
   res.json({ success: true, message: 'Teacher added.' });
 });
 
@@ -2655,6 +2740,7 @@ app.put('/api/admin/teachers/:username', requireAuth(['admin']), (req, res) => {
     if (sessUpdated) saveJSON(SESSIONS_FILE, sessions);
   }
   saveJSON(TEACHERS_FILE, teachersConfig);
+  stampAccountsUpdated();
   res.json({ success: true });
 });
 
@@ -2663,6 +2749,7 @@ app.delete('/api/admin/teachers/:username', requireAuth(['admin']), (req, res) =
   if (!teachersConfig[username]) return res.status(404).json({ error: 'Teacher not found.' });
   delete teachersConfig[username];
   saveJSON(TEACHERS_FILE, teachersConfig);
+  stampAccountsUpdated();
   res.json({ success: true });
 });
 
@@ -2719,6 +2806,7 @@ app.post('/api/admin/students/:studentNo/reset-password', requireAuth(['admin'])
   const newTempPassword = String(studentNo).slice(-6);
   passwordsConfig[studentNo] = newTempPassword;
   saveJSON(PASSWORDS_FILE, passwordsConfig);
+  stampAccountsUpdated();
   
   logActivity('admin', 'admin', 'Reset Password', `Reset password for student ${studentNo}`);
   res.json({ success: true, newPassword: newTempPassword });
@@ -2847,7 +2935,7 @@ app.post('/api/sync/receive-push', (req, res) => {
     return res.status(401).json({ error: 'Unauthorized: Invalid sync authorization token.' });
   }
 
-  const { files, classSettings, settings, sender } = req.body;
+  const { files, classSettings, settings, accounts, sender } = req.body;
   if (!Array.isArray(files) || files.length === 0) {
     return res.status(400).json({ error: 'No files provided for synchronization.' });
   }
@@ -2881,6 +2969,26 @@ app.post('/api/sync/receive-push', (req, res) => {
       if (incomingTime >= serverTime) {
         applySyncableSettings(settings);
       }
+    }
+
+    if (accounts && typeof accounts === 'object') {
+      if (accounts.teachers && typeof accounts.teachers === 'object') {
+        teachersConfig = { ...teachersConfig, ...accounts.teachers };
+        saveJSON(TEACHERS_FILE, teachersConfig);
+      }
+      if (accounts.passwords && typeof accounts.passwords === 'object') {
+        passwordsConfig = { ...passwordsConfig, ...accounts.passwords };
+        saveJSON(PASSWORDS_FILE, passwordsConfig);
+      }
+      if (accounts.studentProfiles && typeof accounts.studentProfiles === 'object') {
+        studentProfilesConfig = { ...studentProfilesConfig, ...accounts.studentProfiles };
+        saveJSON(STUDENT_PROFILES_FILE, studentProfilesConfig);
+      }
+      if (accounts.accountStatus && typeof accounts.accountStatus === 'object') {
+        accountStatusConfig = { ...accountStatusConfig, ...accounts.accountStatus };
+        saveJSON(ACCOUNT_STATUS_FILE, accountStatusConfig);
+      }
+      stampAccountsUpdated();
     }
 
     // Immediately reload all class and student data on AWS
@@ -2945,13 +3053,26 @@ app.post('/api/sync/provide-pull', (req, res) => {
 
     logActivity('sync', 'system', 'Cloud Sync Served Pull', `Served ${packagedFiles.length} Excel file(s) to pull client`);
 
-    res.json({
+    const payload = {
       success: true,
       files: packagedFiles,
       classSettings: classSettingsConfig,
       settings: extractSyncableSettings(settingsConfig),
       timestamp: new Date().toISOString()
-    });
+    };
+
+    if (req.body?.includeAccounts) {
+      payload.accounts = {
+        adminPassword: settingsConfig.adminPassword,
+        teachers: teachersConfig,
+        passwords: passwordsConfig,
+        studentProfiles: studentProfilesConfig,
+        accountStatus: accountStatusConfig,
+        accountsUpdatedAt: getLatestAccountsUpdatedAt()
+      };
+    }
+
+    res.json(payload);
   } catch (err) {
     console.error('❌ Cloud sync provide-pull error:', err);
     res.status(500).json({ error: 'Failed to package files for pull: ' + err.message });
@@ -3135,109 +3256,328 @@ app.post('/api/sync/push-to-cloud', requireAuth(['admin', 'teacher']), async (re
   }
 });
 
+async function fetchWithTimeout(url, options = {}, timeoutMs = 6000) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(url, { ...options, signal: controller.signal });
+  } finally {
+    clearTimeout(timeoutId);
+  }
+}
+
+function isSelfCloudUrl(cloudUrl) {
+  if (!cloudUrl || !activeServerPort) return false;
+  try {
+    const parsed = new URL(cloudUrl);
+    const port = Number(parsed.port || (parsed.protocol === 'https:' ? 443 : 80));
+    return (parsed.hostname === '127.0.0.1' || parsed.hostname === 'localhost') && port === activeServerPort;
+  } catch {
+    return false;
+  }
+}
+
+async function syncBootstrapFromCloud(options = {}) {
+  if (activeCloudSyncPromise) return activeCloudSyncPromise;
+
+  const { specificFile = null, force = false, timeoutMs = 8000 } = options;
+  const cloudUrl = (settingsConfig.cloudSync?.serverUrl || DEFAULT_CLOUD_URL || '').trim().replace(/\/+$/, '');
+  const secretKey = settingsConfig.cloudSync?.secretKey || DEFAULT_SYNC_SECRET;
+
+  if (!cloudUrl || isSelfCloudUrl(cloudUrl)) {
+    lastCloudSyncInfo = {
+      online: false,
+      cloudUrl,
+      lastSync: settingsConfig.cloudSync?.lastSync || null,
+      teachersCount: Object.keys(teachersConfig).length,
+      error: 'Cloud URL unavailable'
+    };
+    return {
+      success: false,
+      offline: true,
+      cloudUrl,
+      totalStudents: Object.keys(studentsMap).length,
+      teachersCount: Object.keys(teachersConfig).length,
+      filesCount: 0,
+      error: lastCloudSyncInfo.error
+    };
+  }
+
+  activeCloudSyncPromise = (async () => {
+    try {
+      const probeResp = await fetchWithTimeout(`${cloudUrl}/api/sync/cloud-status`, {}, Math.min(timeoutMs, 4500));
+      if (!probeResp.ok) throw new Error(`Cloud server returned HTTP ${probeResp.status}`);
+    } catch (probeErr) {
+      const errMsg = `Cloud server (${cloudUrl}) is unreachable: ${probeErr.message}`;
+      lastCloudSyncInfo = {
+        online: false,
+        cloudUrl,
+        lastSync: settingsConfig.cloudSync?.lastSync || null,
+        teachersCount: Object.keys(teachersConfig).length,
+        error: errMsg
+      };
+      return {
+        success: false,
+        offline: true,
+        cloudUrl,
+        totalStudents: Object.keys(studentsMap).length,
+        teachersCount: Object.keys(teachersConfig).length,
+        filesCount: 0,
+        error: errMsg
+      };
+    }
+
+    try {
+      const pullResp = await fetchWithTimeout(`${cloudUrl}/api/sync/provide-pull`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'x-sync-token': secretKey
+        },
+        body: JSON.stringify({
+          ...(specificFile ? { filename: specificFile } : {}),
+          includeAccounts: true
+        })
+      }, Math.max(timeoutMs, 10000));
+
+      const result = await pullResp.json();
+      if (!pullResp.ok || !result.success || !Array.isArray(result.files)) {
+        throw new Error(result.error || 'Failed to retrieve workspace data from Cloud Server.');
+      }
+
+      if (!fs.existsSync(GRADES_DIR)) fs.mkdirSync(GRADES_DIR, { recursive: true });
+      const existingLocalFiles = fs.readdirSync(GRADES_DIR).filter(f => f.toLowerCase().endsWith('.xlsx'));
+      const isFreshWorkspace = existingLocalFiles.length === 0 && Object.keys(teachersConfig).length === 0;
+
+      let savedCount = 0;
+      for (const item of result.files) {
+        if (!item || !item.filename || !item.contentBase64) continue;
+        const safeName = path.basename(item.filename);
+        if (!safeName.toLowerCase().endsWith('.xlsx')) continue;
+        const targetPath = path.join(GRADES_DIR, safeName);
+        const incomingBuf = Buffer.from(item.contentBase64, 'base64');
+
+        if (!fs.existsSync(targetPath)) {
+          fs.writeFileSync(targetPath, incomingBuf);
+          savedCount++;
+          continue;
+        }
+
+        const existingBuf = fs.readFileSync(targetPath);
+        if (existingBuf.equals(incomingBuf)) continue;
+
+        const remoteMtimeMs = item.lastModified ? new Date(item.lastModified).getTime() : 0;
+        const localMtimeMs = fs.statSync(targetPath).mtimeMs;
+        if (force || isFreshWorkspace || !remoteMtimeMs || remoteMtimeMs > localMtimeMs + 1500) {
+          const backupPath = path.join(GRADES_HISTORY_DIR, `${Date.now()}_${safeName}`);
+          try { fs.copyFileSync(targetPath, backupPath); } catch {}
+          fs.writeFileSync(targetPath, incomingBuf);
+          savedCount++;
+        }
+      }
+
+      if (result.classSettings && typeof result.classSettings === 'object') {
+        classSettingsConfig = { ...classSettingsConfig, ...result.classSettings };
+        saveJSON(CLASS_SETTINGS_FILE, classSettingsConfig);
+      }
+
+      if (result.settings && typeof result.settings === 'object') {
+        const incomingTime = new Date(result.settings.updatedAt || 0).getTime();
+        const localTime = new Date(settingsConfig.updatedAt || 0).getTime();
+        if (force || isFreshWorkspace || !settingsConfig.updatedAt || incomingTime >= localTime) {
+          applySyncableSettings(result.settings);
+        }
+      }
+
+      if (result.accounts && typeof result.accounts === 'object') {
+        const remoteAccTime = new Date(result.accounts.accountsUpdatedAt || 0).getTime();
+        const localAccTime = new Date(settingsConfig.accountsUpdatedAt || 0).getTime();
+        const shouldReplaceAccounts = force || isFreshWorkspace || Object.keys(teachersConfig).length === 0 || remoteAccTime >= localAccTime;
+
+        if (result.accounts.teachers && typeof result.accounts.teachers === 'object') {
+          teachersConfig = shouldReplaceAccounts
+            ? { ...teachersConfig, ...result.accounts.teachers }
+            : { ...result.accounts.teachers, ...teachersConfig };
+          saveJSON(TEACHERS_FILE, teachersConfig);
+        }
+        if (result.accounts.passwords && typeof result.accounts.passwords === 'object') {
+          passwordsConfig = shouldReplaceAccounts
+            ? { ...passwordsConfig, ...result.accounts.passwords }
+            : { ...result.accounts.passwords, ...passwordsConfig };
+          saveJSON(PASSWORDS_FILE, passwordsConfig);
+        }
+        if (result.accounts.studentProfiles && typeof result.accounts.studentProfiles === 'object') {
+          studentProfilesConfig = shouldReplaceAccounts
+            ? { ...studentProfilesConfig, ...result.accounts.studentProfiles }
+            : { ...result.accounts.studentProfiles, ...studentProfilesConfig };
+          saveJSON(STUDENT_PROFILES_FILE, studentProfilesConfig);
+        }
+        if (result.accounts.accountStatus && typeof result.accounts.accountStatus === 'object') {
+          accountStatusConfig = shouldReplaceAccounts
+            ? { ...accountStatusConfig, ...result.accounts.accountStatus }
+            : { ...result.accounts.accountStatus, ...accountStatusConfig };
+          saveJSON(ACCOUNT_STATUS_FILE, accountStatusConfig);
+        }
+        if (
+          result.accounts.adminPassword &&
+          (force || isFreshWorkspace || settingsConfig.adminPassword === 'admin123' || remoteAccTime > localAccTime)
+        ) {
+          settingsConfig.adminPassword = result.accounts.adminPassword;
+        }
+        if (result.accounts.accountsUpdatedAt && shouldReplaceAccounts) {
+          settingsConfig.accountsUpdatedAt = result.accounts.accountsUpdatedAt;
+        }
+      }
+
+      if (savedCount > 0 || Object.keys(studentsMap).length === 0) {
+        loadAllData();
+      }
+
+      const syncTime = new Date().toISOString();
+      settingsConfig.cloudSync = {
+        ...(settingsConfig.cloudSync || {}),
+        serverUrl: cloudUrl,
+        secretKey,
+        lastSync: syncTime
+      };
+      saveJSON(SETTINGS_FILE, settingsConfig);
+
+      const snapshot = getServerStatusSnapshot();
+      lastCloudSyncInfo = {
+        online: true,
+        cloudUrl,
+        lastSync: syncTime,
+        teachersCount: snapshot.teachersCount,
+        error: null
+      };
+
+      return {
+        success: true,
+        online: true,
+        filesCount: savedCount,
+        totalFiles: result.files.length,
+        totalStudents: snapshot.totalStudents,
+        teachersCount: snapshot.teachersCount,
+        timestamp: syncTime
+      };
+    } catch (err) {
+      lastCloudSyncInfo = {
+        online: false,
+        cloudUrl,
+        lastSync: settingsConfig.cloudSync?.lastSync || null,
+        teachersCount: Object.keys(teachersConfig).length,
+        error: err.message
+      };
+      return {
+        success: false,
+        offline: false,
+        cloudUrl,
+        totalStudents: Object.keys(studentsMap).length,
+        teachersCount: Object.keys(teachersConfig).length,
+        filesCount: 0,
+        error: err.message
+      };
+    }
+  })().finally(() => {
+    activeCloudSyncPromise = null;
+  });
+
+  return activeCloudSyncPromise;
+}
+
+async function tryCloudLoginAndSync(id, pw, req) {
+  const cloudUrl = (settingsConfig.cloudSync?.serverUrl || DEFAULT_CLOUD_URL || '').trim().replace(/\/+$/, '');
+  if (!cloudUrl || isSelfCloudUrl(cloudUrl)) return null;
+
+  const loginResp = await fetchWithTimeout(`${cloudUrl}/api/auth/login`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ userId: id, password: pw })
+  }, 5000);
+
+  if (!loginResp.ok) return null;
+  const cloudData = await loginResp.json();
+  if (!cloudData?.success || !cloudData?.role) return null;
+
+  if (cloudData.role === 'admin') {
+    settingsConfig.adminPassword = pw;
+    saveJSON(SETTINGS_FILE, settingsConfig);
+  } else if (cloudData.role === 'teacher') {
+    const tid = cloudData.user?.id || id;
+    teachersConfig[tid] = {
+      ...(teachersConfig[tid] || {}),
+      username: tid,
+      name: cloudData.user?.name || tid,
+      email: cloudData.user?.email || '',
+      department: cloudData.user?.department || '',
+      password: pw,
+      files: teachersConfig[tid]?.files || []
+    };
+    saveJSON(TEACHERS_FILE, teachersConfig);
+  } else if (cloudData.role === 'student') {
+    const sid = cloudData.user?.id || id;
+    passwordsConfig[sid] = pw;
+    saveJSON(PASSWORDS_FILE, passwordsConfig);
+  }
+
+  // Ensure workspace files and full teacher/student rosters are synced locally
+  await syncBootstrapFromCloud({ timeoutMs: 10000 });
+
+  if (cloudData.role === 'admin') {
+    logActivity('admin', 'admin', 'Login', 'Administrator logged in via Cloud verify', {}, req);
+    const token = createSession('admin', 'admin', { name: 'Administrator' }, req);
+    return { success: true, role: 'admin', token, user: { id: 'admin', name: 'Administrator' } };
+  }
+
+  if (cloudData.role === 'teacher') {
+    const tid = Object.keys(teachersConfig).find(t => t.toLowerCase() === (cloudData.user?.id || id).toLowerCase()) || cloudData.user?.id || id;
+    const t = teachersConfig[tid] || cloudData.user || {};
+    logActivity(tid, 'teacher', 'Login', `Teacher ${t.name || tid} logged in via Cloud`, {}, req);
+    const token = createSession(tid, 'teacher', { name: t.name, email: t.email, department: t.department }, req);
+    return { success: true, role: 'teacher', token, user: { id: tid, name: t.name, email: t.email, department: t.department } };
+  }
+
+  const sid = cloudData.user?.id || id;
+  const localStu = studentsMap[sid] || studentsMap[sid.replace(/^0+/, '')];
+  const canonicalId = localStu ? localStu.studentNo : sid;
+  const profile = studentProfilesConfig[canonicalId] || {};
+  const isOnboarded = Boolean(profile.onboarded ?? cloudData.isOnboarded);
+  const name = localStu?.name || cloudData.user?.name || canonicalId;
+  const token = createSession(canonicalId, 'student', { name }, req);
+  logActivity(canonicalId, 'student', 'Login', `Student ${name} logged in via Cloud`, {}, req);
+  return { success: true, role: 'student', token, isOnboarded, user: { id: canonicalId, name, ...profile } };
+}
+
 // 4b. Trigger Pull from AWS Cloud (Authorized by Admin or Teacher)
 app.post('/api/sync/pull-from-cloud', requireAuth(['admin', 'teacher']), async (req, res) => {
-  const cloudUrl = settingsConfig.cloudSync?.serverUrl || DEFAULT_CLOUD_URL;
-  const secretKey = settingsConfig.cloudSync?.secretKey || DEFAULT_SYNC_SECRET;
-  const specificFile = req.body?.filename;
-
-  // Step 1: Pre-flight check AWS connectivity
-  try {
-    const probeController = new AbortController();
-    const probeTimeout = setTimeout(() => probeController.abort(), 4000);
-    const probeResp = await fetch(`${cloudUrl}/api/sync/cloud-status`, { signal: probeController.signal });
-    clearTimeout(probeTimeout);
-    if (!probeResp.ok) throw new Error('Cloud server returned error');
-  } catch (probeErr) {
+  const specificFile = req.body?.filename || null;
+  const resSync = await syncBootstrapFromCloud({ specificFile, force: true, timeoutMs: 12000 });
+  if (resSync.offline) {
     return res.status(503).json({
       success: false,
       offline: true,
-      error: `AWS Cloud server (${cloudUrl}) is currently unreachable. Please check your internet connection and verify the online server is active.`
+      error: resSync.error || 'AWS Cloud server is currently unreachable. Please check your internet connection.'
     });
   }
-
-  // Step 2: Request files from AWS
-  try {
-    const pullResp = await fetch(`${cloudUrl}/api/sync/provide-pull`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        'x-sync-token': secretKey
-      },
-      body: JSON.stringify({ filename: specificFile })
-    });
-
-    const result = await pullResp.json();
-    if (!pullResp.ok || !result.success || !Array.isArray(result.files)) {
-      throw new Error(result.error || 'Failed to retrieve files from AWS Cloud.');
-    }
-
-    if (result.files.length === 0) {
-      return res.status(404).json({ error: 'No Excel files available to pull from AWS Cloud.' });
-    }
-
-    // Step 3: Write pulled files to local GRADES_DIR
-    let savedCount = 0;
-    if (!fs.existsSync(GRADES_DIR)) fs.mkdirSync(GRADES_DIR, { recursive: true });
-
-    result.files.forEach(item => {
-      if (item && item.filename && item.contentBase64) {
-        const safeName = path.basename(item.filename);
-        if (!safeName.toLowerCase().endsWith('.xlsx')) return;
-        const targetPath = path.join(GRADES_DIR, safeName);
-        if (fs.existsSync(targetPath)) {
-          const backupPath = path.join(GRADES_HISTORY_DIR, `${Date.now()}_${safeName}`);
-          try { fs.copyFileSync(targetPath, backupPath); } catch (e) {}
-        }
-        fs.writeFileSync(targetPath, Buffer.from(item.contentBase64, 'base64'));
-        savedCount++;
-      }
-    });
-
-    // Step 4: Merge class settings if provided
-    if (result.classSettings && typeof result.classSettings === 'object') {
-      classSettingsConfig = { ...classSettingsConfig, ...result.classSettings };
-      saveJSON(CLASS_SETTINGS_FILE, classSettingsConfig);
-    }
-
-    // Step 5: Merge general settings if provided and newer
-    if (result.settings && typeof result.settings === 'object') {
-      const incomingTime = new Date(result.settings.updatedAt || 0).getTime();
-      const localTime = new Date(settingsConfig.updatedAt || 0).getTime();
-      if (incomingTime >= localTime) {
-        applySyncableSettings(result.settings);
-      }
-    }
-
-    // Step 6: Reload local data
-    loadAllData();
-
-    // Step 7: Update local lastSync metadata
-    const syncTime = new Date().toISOString();
-    settingsConfig.cloudSync = {
-      ...(settingsConfig.cloudSync || {}),
-      serverUrl: cloudUrl,
-      secretKey,
-      lastSync: syncTime
-    };
-    saveJSON(SETTINGS_FILE, settingsConfig);
-
-    logActivity(req.session.userId, req.session.role, 'Cloud Sync Pull', `Pulled ${savedCount} Excel file(s) from AWS Cloud (${cloudUrl})`);
-
-    res.json({
-      success: true,
-      message: `Successfully pulled and updated ${savedCount} Excel file(s) from AWS Cloud!`,
-      filesCount: savedCount,
-      totalStudents: Object.keys(studentsMap).length,
-      timestamp: syncTime
-    });
-  } catch (pullErr) {
-    console.error('❌ Cloud pull error:', pullErr);
-    res.status(500).json({
+  if (!resSync.success) {
+    return res.status(500).json({
       success: false,
-      error: 'Failed to pull from AWS: ' + pullErr.message
+      error: 'Failed to pull from AWS: ' + (resSync.error || 'Unknown error')
     });
   }
+
+  const cloudUrl = settingsConfig.cloudSync?.serverUrl || DEFAULT_CLOUD_URL;
+  logActivity(req.session.userId, req.session.role, 'Cloud Sync Pull', `Pulled ${resSync.totalFiles} Excel file(s) and account roster from AWS Cloud (${cloudUrl})`);
+
+  res.json({
+    success: true,
+    message: `Synced ${resSync.totalStudents} students and ${resSync.teachersCount} teachers (${resSync.filesCount} updated file(s)) from AWS Cloud!`,
+    filesCount: resSync.filesCount,
+    totalFiles: resSync.totalFiles,
+    totalStudents: resSync.totalStudents,
+    teachersCount: resSync.teachersCount,
+    timestamp: resSync.timestamp
+  });
 });
 
 // 4c. Trigger Settings Synchronization Only (Authorized by Admin)
@@ -3265,7 +3605,7 @@ app.post('/api/sync/configure', requireAuth(['admin']), (req, res) => {
 
 // ─── System Status ───────────────────────────────────────────────────────────
 app.get('/api/status', (req, res) => {
-  res.json({ ok: true, version: '2.0.0', developer: 'Sir Markyu', lastSync, totalStudents: Object.keys(studentsMap).length, filesLoaded: fs.readdirSync(GRADES_DIR).filter(f => f.endsWith('.xlsx')).length });
+  res.json(getServerStatusSnapshot());
 });
 
 // --- Admin Features: Backup, Logs, Sessions, Impersonate ---
@@ -3459,6 +3799,7 @@ app.put('/api/admin/users/:id/status', requireAuth(['admin']), (req, res) => {
   const { status } = req.body;
   accountStatusConfig[id] = status;
   saveJSON(ACCOUNT_STATUS_FILE, accountStatusConfig);
+  stampAccountsUpdated();
   if (status === 'suspended') {
     Object.keys(sessions).forEach(t => {
       if (sessions[t].userId === id) destroySession(t);
@@ -3476,14 +3817,95 @@ app.use((err, req, res, next) => {
 });
 
 // ─── Frontend Integration ───────────────────────────────────────────────────
-app.use(express.static(path.join(__dirname, 'frontend/dist')));
+app.use(express.static(FRONTEND_DIST));
 app.get(/^(?!\/api).*$/, (req, res) => {
-  res.sendFile(path.join(__dirname, 'frontend/dist/index.html'));
+  res.sendFile(path.join(FRONTEND_DIST, 'index.html'));
 });
 
 // ─── Start ───────────────────────────────────────────────────────────────────
-app.listen(PORT, () => {
-  console.log(`\n🎓 Grade Portal v2 API running at http://localhost:${PORT}`);
-  console.log(`📁 Grades: ${GRADES_DIR}`);
-  console.log(`👥 Students loaded: ${Object.keys(studentsMap).length}\n`);
-});
+function startServer(options = {}) {
+  const requestedPort = options.port ?? PORT;
+  const allowFallback = Boolean(options.fallbackPort || process.env.GRADE_PORTAL_DESKTOP === '1');
+  const listenHost = process.env.GRADE_PORTAL_DESKTOP === '1' ? '127.0.0.1' : undefined;
+
+  reloadAll();
+  loadAllData();
+  if (activeWatchers.length === 0) {
+    startConfigWatchers();
+    startGradesWatcher();
+  }
+
+  return new Promise((resolve, reject) => {
+    const bindPort = (portToTry, retried) => {
+      const server = http.createServer(app);
+      const onError = (err) => {
+        if ((err.code === 'EADDRINUSE' || err.code === 'EACCES') && allowFallback && !retried && portToTry !== 0) {
+          try { server.close(); } catch {}
+          bindPort(0, true);
+        } else {
+          reject(err);
+        }
+      };
+
+      server.once('error', onError);
+      server.once('listening', () => {
+        server.removeListener('error', onError);
+        const addr = server.address();
+        const actualPort = typeof addr === 'object' && addr ? addr.port : portToTry;
+        activeServerPort = actualPort;
+        console.log(`\n🎓 Grade Portal v2 API running at http://localhost:${actualPort}`);
+        console.log(`📁 Grades: ${GRADES_DIR}`);
+        console.log(`👥 Students loaded: ${Object.keys(studentsMap).length}\n`);
+        resolve({
+          app,
+          server,
+          port: actualPort,
+          url: `http://127.0.0.1:${actualPort}`,
+          dataDir: ROOT,
+          gradesDir: GRADES_DIR,
+          reloadAllData: () => {
+            reloadAll();
+            loadAllData();
+          },
+          syncFromCloud: (syncOpts = {}) => syncBootstrapFromCloud(syncOpts),
+          getStatus: () => getServerStatusSnapshot(),
+          close: async () => {
+            activeServerPort = null;
+            for (const w of activeWatchers) {
+              try { await w.close(); } catch {}
+            }
+            activeWatchers = [];
+            if (typeof server.closeAllConnections === 'function') {
+              server.closeAllConnections();
+            }
+            return new Promise(res => server.close(() => res()));
+          }
+        });
+      });
+
+      if (listenHost) {
+        server.listen(portToTry, listenHost);
+      } else {
+        server.listen(portToTry);
+      }
+    };
+
+    bindPort(requestedPort, false);
+  });
+}
+
+if (require.main === module) {
+  startServer().catch(err => {
+    console.error('Failed to start Grade Portal server:', err);
+    process.exit(1);
+  });
+}
+
+module.exports = {
+  app,
+  startServer,
+  loadAllData,
+  reloadAll,
+  syncFromCloud: (opts = {}) => syncBootstrapFromCloud(opts),
+  getStatus: () => getServerStatusSnapshot()
+};

@@ -1,0 +1,178 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>Grade Portal v2</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body {
+        width: 100%;
+        height: 100%;
+        background: transparent;
+        font-family: 'Segoe UI Variable', 'Segoe UI', -apple-system, BlinkMacSystemFont, sans-serif;
+        overflow: hidden;
+        user-select: none;
+      }
+      .splash-card {
+        width: 100%;
+        height: 100%;
+        border-radius: 24px;
+        background: linear-gradient(145deg, #0b1024 0%, #17153b 52%, #1d1546 100%);
+        border: 1px solid rgba(165, 180, 252, 0.22);
+        box-shadow: 0 28px 60px rgba(8, 12, 28, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.16);
+        display: flex;
+        flex-direction: column;
+        align-items: center;
+        justify-content: center;
+        padding: 36px 32px 28px;
+        position: relative;
+        color: #f8fafc;
+        overflow: hidden;
+      }
+      .glow-a, .glow-b {
+        position: absolute;
+        border-radius: 50%;
+        filter: blur(46px);
+        pointer-events: none;
+      }
+      .glow-a {
+        width: 220px;
+        height: 220px;
+        top: -85px;
+        right: -55px;
+        background: rgba(236, 72, 153, 0.34);
+      }
+      .glow-b {
+        width: 220px;
+        height: 220px;
+        bottom: -95px;
+        left: -60px;
+        background: rgba(99, 102, 241, 0.34);
+      }
+      .emblem {
+        width: 78px;
+        height: 78px;
+        border-radius: 22px;
+        background: linear-gradient(135deg, #ec4899 0%, #8b5cf6 100%);
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        box-shadow: 0 14px 30px rgba(236, 72, 153, 0.36), inset 0 1px 1px rgba(255, 255, 255, 0.45);
+        margin-bottom: 20px;
+        position: relative;
+        z-index: 1;
+        animation: floatEmblem 2.6s ease-in-out infinite;
+      }
+      @keyframes floatEmblem {
+        0%, 100% { transform: translateY(0px); }
+        50% { transform: translateY(-4px); }
+      }
+      .title {
+        font-size: 1.55rem;
+        font-weight: 800;
+        letter-spacing: -0.02em;
+        color: #ffffff;
+        position: relative;
+        z-index: 1;
+      }
+      .subtitle {
+        margin-top: 6px;
+        font-size: 0.78rem;
+        font-weight: 600;
+        letter-spacing: 0.08em;
+        text-transform: uppercase;
+        color: rgba(199, 210, 254, 0.85);
+        position: relative;
+        z-index: 1;
+      }
+      .progress-track {
+        margin-top: 28px;
+        width: 240px;
+        height: 5px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.12);
+        overflow: hidden;
+        position: relative;
+        z-index: 1;
+      }
+      .progress-fill {
+        position: absolute;
+        top: 0;
+        left: -45%;
+        width: 45%;
+        height: 100%;
+        border-radius: 999px;
+        background: linear-gradient(90deg, #ec4899, #8b5cf6, #38bdf8);
+        animation: indeterminate 1.35s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+      }
+      @keyframes indeterminate {
+        0% { left: -45%; }
+        100% { left: 105%; }
+      }
+      .status-pill {
+        margin-top: 16px;
+        display: inline-flex;
+        align-items: center;
+        gap: 8px;
+        padding: 5px 12px;
+        border-radius: 999px;
+        background: rgba(255, 255, 255, 0.08);
+        border: 1px solid rgba(255, 255, 255, 0.12);
+        font-size: 0.76rem;
+        color: #e2e8f0;
+        position: relative;
+        z-index: 1;
+      }
+      .dot {
+        width: 7px;
+        height: 7px;
+        border-radius: 50%;
+        background: #34d399;
+        box-shadow: 0 0 8px rgba(52, 211, 153, 0.85);
+        animation: pulse 1.6s ease-in-out infinite;
+      }
+      @keyframes pulse {
+        0%, 100% { opacity: 1; transform: scale(1); }
+        50% { opacity: 0.45; transform: scale(0.8); }
+      }
+      .footer {
+        position: absolute;
+        bottom: 14px;
+        font-size: 0.68rem;
+        color: rgba(148, 163, 184, 0.78);
+        letter-spacing: 0.02em;
+      }
+    </style>
+  </head>
+  <body>
+    <div class="splash-card">
+      <div class="glow-a"></div>
+      <div class="glow-b"></div>
+      <div class="emblem">
+        <svg width="42" height="42" viewBox="0 0 24 24" fill="none" stroke="#ffffff" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M22 10v6M2 10l10-5 10 5-10 5z" />
+          <path d="M6 12v5c3 3 9 3 12 0v-5" />
+        </svg>
+      </div>
+      <div class="title">Grade Portal v2</div>
+      <div class="subtitle">Windows Desktop Edition</div>
+      <div class="progress-track">
+        <div class="progress-fill"></div>
+      </div>
+      <div class="status-pill">
+        <span class="dot"></span>
+        <span id="status-text">Initializing grading engine...</span>
+      </div>
+      <div class="footer">Developed by Sir Markyu</div>
+    </div>
+    <script>
+      if (window.electronSplash?.onStatus) {
+        window.electronSplash.onStatus((msg) => {
+          const el = document.getElementById('status-text');
+          if (el && msg) el.textContent = msg;
+        });
+      }
+    </script>
+  </body>
+</html>

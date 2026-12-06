@@ -9,3 +9,4 @@ frontend/dist/
 *.pem
 PEM File/
 *.key
+dist-desktop/

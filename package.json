@@ -6,7 +6,76 @@
   "main": "server.js",
   "scripts": {
     "start": "node server.js",
-    "dev": "node server.js"
+    "dev": "node server.js",
+    "build:frontend": "npm --prefix frontend run build",
+    "electron:dev": "node -e \"const env={...process.env};delete env.ELECTRON_RUN_AS_NODE;const c=require('child_process').spawn(require('electron'),['desktop/main.js'],{stdio:'inherit',env});c.on('exit',code=>process.exit(code??0));\"",
+    "build:exe": "npm run build:frontend && electron-builder --win"
+  },
+  "build": {
+    "appId": "com.sirmarkyu.gradeportal.v2",
+    "productName": "Grade Portal v2",
+    "copyright": "Copyright © 2026 Sir Markyu",
+    "extraMetadata": {
+      "main": "desktop/main.js"
+    },
+    "directories": {
+      "output": "dist-desktop",
+      "buildResources": "build"
+    },
+    "asarUnpack": [
+      "build/**/*"
+    ],
+    "electronFuses": {
+      "runAsNode": false,
+      "enableNodeCliInspectArguments": false
+    },
+    "files": [
+      "package.json",
+      "server.js",
+      "desktop/**/*",
+      "build/icon.ico",
+      "build/icon.png",
+      "build/tray.png",
+      "node_modules/**/*",
+      "!**/node_modules/*/{CHANGELOG.md,README.md,README,readme.md,readme}",
+      "!**/node_modules/.cache{,/**}"
+    ],
+    "extraResources": [
+      {
+        "from": "frontend/dist",
+        "to": "frontend-dist"
+      },
+      {
+        "from": "Templates",
+        "to": "templates",
+        "filter": ["*.xlsx"]
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ],
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Grade Portal v2",
+      "artifactName": "Grade Portal v2 Setup.exe"
+    },
+    "portable": {
+      "artifactName": "Grade Portal v2.exe"
+    }
   },
   "type": "commonjs",
   "dependencies": {
@@ -20,5 +89,9 @@
     "uuid": "^11.1.0",
     "xlsx": "^0.18.5",
     "xlsx-populate": "^1.21.0"
+  },
+  "devDependencies": {
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0"
   }
 }

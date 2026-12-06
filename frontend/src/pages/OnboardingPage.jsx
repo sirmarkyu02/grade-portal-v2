@@ -92,7 +92,7 @@ export default function OnboardingPage() {
   ];
 
   return (
-    <div style={{ minHeight: '100vh', background: 'var(--grad-soft)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
+    <div className="onboarding-page" style={{ background: 'var(--grad-soft)', display: 'flex', alignItems: 'center', justifyContent: 'center', padding: 20 }}>
       <div className="card" style={{ maxWidth: 560, width: '100%', borderRadius: 24, overflow: 'hidden' }}>
         {/* Header */}
         <div style={{ background: 'var(--grad-hero)', padding: '32px 32px 24px', color: 'white', position: 'relative' }}>
