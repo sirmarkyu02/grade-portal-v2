@@ -101,6 +101,7 @@ export default function DesktopTitlebar() {
   };
 
   const cloudOnline = Boolean(info?.cloudOnline);
+  const bgSyncing = Boolean(info?.cloudSyncing) || syncing;
 
   return (
     <header className="desktop-titlebar" role="banner" aria-label="Desktop Title Bar">
@@ -114,14 +115,14 @@ export default function DesktopTitlebar() {
           className="desktop-status-pill"
           title={
             info
-              ? `${cloudOnline ? 'Connected to Cloud' : 'Offline Mode'} (${info.cloudUrl || 'Cloud'})\nWorkspace: ${info.dataDir || ''}`
+              ? `${cloudOnline ? 'Connected to Cloud' : bgSyncing ? 'Syncing with Cloud Server...' : 'Offline Mode'} (${info.cloudUrl || 'Cloud'})\nWorkspace: ${info.dataDir || ''}`
               : 'Connecting...'
           }
         >
           <span className={`desktop-status-dot ${cloudOnline ? '' : 'offline'}`} />
           <span>
             {info
-              ? `${info.totalStudents ?? 0} Students • ${info.teachersCount ?? 0} Teachers${cloudOnline ? ' • Cloud' : ' • Local'}`
+              ? `${info.totalStudents ?? 0} Students • ${info.teachersCount ?? 0} Teachers • ${cloudOnline ? 'Cloud' : (bgSyncing ? 'Syncing...' : 'Local')}`
               : 'Connecting...'}
           </span>
         </span>

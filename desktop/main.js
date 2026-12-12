@@ -445,10 +445,13 @@ if (!gotSingleInstanceLock) {
   app.quit();
 } else {
   app.on('second-instance', () => {
-    if (mainWindow) {
+    if (mainWindow && !mainWindow.isDestroyed()) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.show();
       mainWindow.focus();
+    } else if (splashWindow && !splashWindow.isDestroyed()) {
+      splashWindow.show();
+      splashWindow.focus();
     }
   });
 
@@ -467,26 +470,24 @@ if (!gotSingleInstanceLock) {
         : getAssetPath('frontend', 'dist');
       process.env.GRADE_PORTAL_DESKTOP = '1';
 
-      updateSplashStatus('Loading local workspace...');
+      updateSplashStatus('Loading workspace...');
       const { startServer } = require(getAssetPath('server.js'));
       serverHandle = await startServer({ fallbackPort: true });
 
-      if (process.env.GRADE_PORTAL_DISABLE_AUTO_SYNC !== '1' && serverHandle.syncFromCloud) {
-        updateSplashStatus('Connecting to Cloud Server...');
-        const syncRes = await serverHandle.syncFromCloud({ timeoutMs: 9000 });
-        if (syncRes?.online) {
-          updateSplashStatus(`Cloud Synced • ${syncRes.totalStudents} students, ${syncRes.teachersCount} teachers`);
-        } else {
-          const st = serverHandle.getStatus();
-          updateSplashStatus(`Offline Mode • ${st.totalStudents} local students`);
-        }
-      } else {
-        const status = serverHandle.getStatus();
-        updateSplashStatus(`Loaded ${status.totalStudents} students (${status.filesLoaded} files)`);
-      }
+      const status = serverHandle.getStatus();
+      updateSplashStatus(`Loaded ${status.totalStudents} students (${status.filesLoaded} files)`);
 
       createTray();
       createMainWindow(serverHandle.url);
+
+      if (process.env.GRADE_PORTAL_DISABLE_AUTO_SYNC !== '1' && serverHandle.syncFromCloud) {
+        serverHandle.syncFromCloud({ timeoutMs: 15000 }).then((syncRes) => {
+          pushDesktopStatus();
+          if (mainWindow && !mainWindow.isDestroyed() && syncRes?.online) {
+            mainWindow.webContents.executeJavaScript("window.dispatchEvent(new CustomEvent('grades-synced'))").catch(() => {});
+          }
+        }).catch(() => {});
+      }
     } catch (err) {
       console.error('Desktop startup failure:', err);
       if (splashWindow && !splashWindow.isDestroyed()) splashWindow.close();

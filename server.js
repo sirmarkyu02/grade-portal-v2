@@ -100,6 +100,7 @@ let classMetaByFile = {};
 let lastSync = null;
 let lastCloudSyncInfo = {
   online: false,
+  syncing: false,
   cloudUrl: DEFAULT_CLOUD_URL,
   lastSync: null,
   teachersCount: 0,
@@ -158,6 +159,7 @@ function getServerStatusSnapshot() {
     teachersCount: Object.keys(teachersConfig).length,
     lastSync: settingsConfig.cloudSync?.lastSync || lastSync || null,
     cloudOnline: Boolean(lastCloudSyncInfo.online),
+    cloudSyncing: Boolean(lastCloudSyncInfo.syncing),
     cloudUrl: settingsConfig.cloudSync?.serverUrl || DEFAULT_CLOUD_URL,
     cloudError: lastCloudSyncInfo.error || null,
     dataDir: ROOT,
@@ -3040,22 +3042,32 @@ app.post('/api/sync/provide-pull', (req, res) => {
   }
 
   try {
-    const packagedFiles = filesToServe.map(fname => {
+    const manifestOnly = Boolean(req.body?.manifestOnly);
+    const fileManifest = filesToServe.map(fname => {
       const fpath = path.join(GRADES_DIR, fname);
       const stat = fs.statSync(fpath);
       return {
         filename: fname,
-        contentBase64: fs.readFileSync(fpath).toString('base64'),
         lastModified: stat.mtime.toISOString(),
         size: stat.size
       };
     });
 
-    logActivity('sync', 'system', 'Cloud Sync Served Pull', `Served ${packagedFiles.length} Excel file(s) to pull client`);
+    const packagedFiles = manifestOnly
+      ? []
+      : filesToServe.map((fname, idx) => ({
+          ...fileManifest[idx],
+          contentBase64: fs.readFileSync(path.join(GRADES_DIR, fname)).toString('base64')
+        }));
+
+    if (!manifestOnly) {
+      logActivity('sync', 'system', 'Cloud Sync Served Pull', `Served ${packagedFiles.length} Excel file(s) to pull client`);
+    }
 
     const payload = {
       success: true,
       files: packagedFiles,
+      fileManifest,
       classSettings: classSettingsConfig,
       settings: extractSyncableSettings(settingsConfig),
       timestamp: new Date().toISOString()
@@ -3261,9 +3273,62 @@ async function fetchWithTimeout(url, options = {}, timeoutMs = 6000) {
   const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
   try {
     return await fetch(url, { ...options, signal: controller.signal });
+  } catch (err) {
+    clearTimeout(timeoutId);
+    throw err;
+  } finally {
+    // Callers using resp.json()/resp.text() should prefer fetchJsonWithTimeout so body reads are bounded too
+  }
+}
+
+async function fetchJsonWithTimeout(url, options = {}, timeoutMs = 8000) {
+  const controller = new AbortController();
+  const timeoutId = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const resp = await fetch(url, { ...options, signal: controller.signal });
+    const text = await resp.text();
+    let data = {};
+    if (text) {
+      try { data = JSON.parse(text); } catch {
+        throw new Error(`Invalid JSON response from ${url}`);
+      }
+    }
+    return { ok: resp.ok, status: resp.status, data };
   } finally {
     clearTimeout(timeoutId);
   }
+}
+
+function writeSyncedWorkbook(item, forceWrite, isFreshWorkspace) {
+  if (!item || !item.filename || !item.contentBase64) return false;
+  const safeName = path.basename(item.filename);
+  if (!safeName.toLowerCase().endsWith('.xlsx')) return false;
+  const targetPath = path.join(GRADES_DIR, safeName);
+  const incomingBuf = Buffer.from(item.contentBase64, 'base64');
+
+  if (!fs.existsSync(targetPath)) {
+    fs.writeFileSync(targetPath, incomingBuf);
+    if (item.lastModified) {
+      try { fs.utimesSync(targetPath, new Date(), new Date(item.lastModified)); } catch {}
+    }
+    return true;
+  }
+
+  const existingBuf = fs.readFileSync(targetPath);
+  if (existingBuf.equals(incomingBuf)) return false;
+
+  const remoteMtimeMs = item.lastModified ? new Date(item.lastModified).getTime() : 0;
+  const localMtimeMs = fs.statSync(targetPath).mtimeMs;
+  if (forceWrite || isFreshWorkspace || !remoteMtimeMs || remoteMtimeMs > localMtimeMs + 1500) {
+    const backupPath = path.join(GRADES_HISTORY_DIR, `${Date.now()}_${safeName}`);
+    try { fs.copyFileSync(targetPath, backupPath); } catch {}
+    fs.writeFileSync(targetPath, incomingBuf);
+    if (item.lastModified) {
+      try { fs.utimesSync(targetPath, new Date(), new Date(item.lastModified)); } catch {}
+    }
+    return true;
+  }
+  return false;
 }
 
 function isSelfCloudUrl(cloudUrl) {
@@ -3280,13 +3345,14 @@ function isSelfCloudUrl(cloudUrl) {
 async function syncBootstrapFromCloud(options = {}) {
   if (activeCloudSyncPromise) return activeCloudSyncPromise;
 
-  const { specificFile = null, force = false, timeoutMs = 8000 } = options;
+  const { specificFile = null, force = false, timeoutMs = 15000 } = options;
   const cloudUrl = (settingsConfig.cloudSync?.serverUrl || DEFAULT_CLOUD_URL || '').trim().replace(/\/+$/, '');
   const secretKey = settingsConfig.cloudSync?.secretKey || DEFAULT_SYNC_SECRET;
 
   if (!cloudUrl || isSelfCloudUrl(cloudUrl)) {
     lastCloudSyncInfo = {
       online: false,
+      syncing: false,
       cloudUrl,
       lastSync: settingsConfig.cloudSync?.lastSync || null,
       teachersCount: Object.keys(teachersConfig).length,
@@ -3303,14 +3369,21 @@ async function syncBootstrapFromCloud(options = {}) {
     };
   }
 
+  lastCloudSyncInfo = {
+    ...lastCloudSyncInfo,
+    syncing: true,
+    cloudUrl
+  };
+
   activeCloudSyncPromise = (async () => {
     try {
-      const probeResp = await fetchWithTimeout(`${cloudUrl}/api/sync/cloud-status`, {}, Math.min(timeoutMs, 4500));
-      if (!probeResp.ok) throw new Error(`Cloud server returned HTTP ${probeResp.status}`);
+      const probe = await fetchJsonWithTimeout(`${cloudUrl}/api/sync/cloud-status`, {}, Math.min(timeoutMs, 4500));
+      if (!probe.ok) throw new Error(`Cloud server returned HTTP ${probe.status}`);
     } catch (probeErr) {
       const errMsg = `Cloud server (${cloudUrl}) is unreachable: ${probeErr.message}`;
       lastCloudSyncInfo = {
         online: false,
+        syncing: false,
         cloudUrl,
         lastSync: settingsConfig.cloudSync?.lastSync || null,
         teachersCount: Object.keys(teachersConfig).length,
@@ -3328,7 +3401,7 @@ async function syncBootstrapFromCloud(options = {}) {
     }
 
     try {
-      const pullResp = await fetchWithTimeout(`${cloudUrl}/api/sync/provide-pull`, {
+      const pullRes = await fetchJsonWithTimeout(`${cloudUrl}/api/sync/provide-pull`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3336,12 +3409,13 @@ async function syncBootstrapFromCloud(options = {}) {
         },
         body: JSON.stringify({
           ...(specificFile ? { filename: specificFile } : {}),
-          includeAccounts: true
+          includeAccounts: true,
+          manifestOnly: true
         })
-      }, Math.max(timeoutMs, 10000));
+      }, Math.min(timeoutMs, 9000));
 
-      const result = await pullResp.json();
-      if (!pullResp.ok || !result.success || !Array.isArray(result.files)) {
+      const result = pullRes.data;
+      if (!pullRes.ok || !result.success || (!Array.isArray(result.files) && !Array.isArray(result.fileManifest))) {
         throw new Error(result.error || 'Failed to retrieve workspace data from Cloud Server.');
       }
 
@@ -3349,33 +3423,7 @@ async function syncBootstrapFromCloud(options = {}) {
       const existingLocalFiles = fs.readdirSync(GRADES_DIR).filter(f => f.toLowerCase().endsWith('.xlsx'));
       const isFreshWorkspace = existingLocalFiles.length === 0 && Object.keys(teachersConfig).length === 0;
 
-      let savedCount = 0;
-      for (const item of result.files) {
-        if (!item || !item.filename || !item.contentBase64) continue;
-        const safeName = path.basename(item.filename);
-        if (!safeName.toLowerCase().endsWith('.xlsx')) continue;
-        const targetPath = path.join(GRADES_DIR, safeName);
-        const incomingBuf = Buffer.from(item.contentBase64, 'base64');
-
-        if (!fs.existsSync(targetPath)) {
-          fs.writeFileSync(targetPath, incomingBuf);
-          savedCount++;
-          continue;
-        }
-
-        const existingBuf = fs.readFileSync(targetPath);
-        if (existingBuf.equals(incomingBuf)) continue;
-
-        const remoteMtimeMs = item.lastModified ? new Date(item.lastModified).getTime() : 0;
-        const localMtimeMs = fs.statSync(targetPath).mtimeMs;
-        if (force || isFreshWorkspace || !remoteMtimeMs || remoteMtimeMs > localMtimeMs + 1500) {
-          const backupPath = path.join(GRADES_HISTORY_DIR, `${Date.now()}_${safeName}`);
-          try { fs.copyFileSync(targetPath, backupPath); } catch {}
-          fs.writeFileSync(targetPath, incomingBuf);
-          savedCount++;
-        }
-      }
-
+      // Apply settings and account credentials first (~15 KB fast payload) so login works immediately
       if (result.classSettings && typeof result.classSettings === 'object') {
         classSettingsConfig = { ...classSettingsConfig, ...result.classSettings };
         saveJSON(CLASS_SETTINGS_FILE, classSettingsConfig);
@@ -3429,7 +3477,55 @@ async function syncBootstrapFromCloud(options = {}) {
         }
       }
 
-      if (savedCount > 0 || Object.keys(studentsMap).length === 0) {
+      let savedCount = 0;
+      let totalFiles = 0;
+
+      if (Array.isArray(result.files) && result.files.length > 0) {
+        totalFiles = result.files.length;
+        for (const item of result.files) {
+          if (writeSyncedWorkbook(item, force, isFreshWorkspace)) savedCount++;
+        }
+      } else if (Array.isArray(result.fileManifest)) {
+        totalFiles = result.fileManifest.length;
+        const needed = result.fileManifest.filter(entry => {
+          const safeName = path.basename(entry?.filename || '');
+          if (!safeName.toLowerCase().endsWith('.xlsx')) return false;
+          const targetPath = path.join(GRADES_DIR, safeName);
+          if (!fs.existsSync(targetPath)) return true;
+          const stat = fs.statSync(targetPath);
+          const remoteMtimeMs = entry.lastModified ? new Date(entry.lastModified).getTime() : 0;
+          if (stat.size !== entry.size) {
+            return force || isFreshWorkspace || !remoteMtimeMs || remoteMtimeMs > stat.mtimeMs + 1500;
+          }
+          return remoteMtimeMs > stat.mtimeMs + 1500 && force;
+        });
+
+        // Fetch only missing/updated Excel files in small batches with bounded per-file timeouts
+        for (let i = 0; i < needed.length; i += 2) {
+          const batch = needed.slice(i, i + 2);
+          const fetched = await Promise.allSettled(
+            batch.map(entry =>
+              fetchJsonWithTimeout(`${cloudUrl}/api/sync/provide-pull`, {
+                method: 'POST',
+                headers: {
+                  'Content-Type': 'application/json',
+                  'x-sync-token': secretKey
+                },
+                body: JSON.stringify({ filename: entry.filename })
+              }, Math.max(timeoutMs, 12000))
+            )
+          );
+          for (const fRes of fetched) {
+            if (fRes.status === 'fulfilled' && fRes.value.ok && Array.isArray(fRes.value.data?.files)) {
+              for (const item of fRes.value.data.files) {
+                if (writeSyncedWorkbook(item, force, isFreshWorkspace)) savedCount++;
+              }
+            }
+          }
+        }
+      }
+
+      if (savedCount > 0 || (Object.keys(studentsMap).length === 0 && fs.readdirSync(GRADES_DIR).some(f => f.toLowerCase().endsWith('.xlsx')))) {
         loadAllData();
       }
 
@@ -3445,6 +3541,7 @@ async function syncBootstrapFromCloud(options = {}) {
       const snapshot = getServerStatusSnapshot();
       lastCloudSyncInfo = {
         online: true,
+        syncing: false,
         cloudUrl,
         lastSync: syncTime,
         teachersCount: snapshot.teachersCount,
@@ -3455,7 +3552,7 @@ async function syncBootstrapFromCloud(options = {}) {
         success: true,
         online: true,
         filesCount: savedCount,
-        totalFiles: result.files.length,
+        totalFiles,
         totalStudents: snapshot.totalStudents,
         teachersCount: snapshot.teachersCount,
         timestamp: syncTime
@@ -3463,6 +3560,7 @@ async function syncBootstrapFromCloud(options = {}) {
     } catch (err) {
       lastCloudSyncInfo = {
         online: false,
+        syncing: false,
         cloudUrl,
         lastSync: settingsConfig.cloudSync?.lastSync || null,
         teachersCount: Object.keys(teachersConfig).length,
@@ -3489,14 +3587,14 @@ async function tryCloudLoginAndSync(id, pw, req) {
   const cloudUrl = (settingsConfig.cloudSync?.serverUrl || DEFAULT_CLOUD_URL || '').trim().replace(/\/+$/, '');
   if (!cloudUrl || isSelfCloudUrl(cloudUrl)) return null;
 
-  const loginResp = await fetchWithTimeout(`${cloudUrl}/api/auth/login`, {
+  const loginRes = await fetchJsonWithTimeout(`${cloudUrl}/api/auth/login`, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({ userId: id, password: pw })
   }, 5000);
 
-  if (!loginResp.ok) return null;
-  const cloudData = await loginResp.json();
+  if (!loginRes.ok) return null;
+  const cloudData = loginRes.data;
   if (!cloudData?.success || !cloudData?.role) return null;
 
   if (cloudData.role === 'admin') {
@@ -3520,8 +3618,11 @@ async function tryCloudLoginAndSync(id, pw, req) {
     saveJSON(PASSWORDS_FILE, passwordsConfig);
   }
 
-  // Ensure workspace files and full teacher/student rosters are synced locally
-  await syncBootstrapFromCloud({ timeoutMs: 10000 });
+  // Wait up to 4s for workspace sync so Sign In responds promptly while background download continues if needed
+  await Promise.race([
+    syncBootstrapFromCloud({ timeoutMs: 12000 }).catch(() => {}),
+    new Promise(r => setTimeout(r, 4000))
+  ]);
 
   if (cloudData.role === 'admin') {
     logActivity('admin', 'admin', 'Login', 'Administrator logged in via Cloud verify', {}, req);
