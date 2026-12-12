@@ -496,7 +496,7 @@ body.ui-modern .modal-overlay {
   -webkit-backdrop-filter: blur(8px);
   overflow-y: auto;
   overscroll-behavior: contain;
-  padding: 24px 16px;
+  padding: calc(20px + var(--desktop-bar-height, 0px)) 16px 24px;
 }
 
 body.ui-modern .modal {
@@ -505,7 +505,7 @@ body.ui-modern .modal {
   box-shadow: 0 24px 60px -12px rgba(15, 23, 42, 0.25);
   display: flex;
   flex-direction: column;
-  max-height: calc(100vh - 48px);
+  max-height: calc(100vh - 44px - var(--desktop-bar-height, 0px));
   overflow: hidden;
   margin: auto;
 }
@@ -1187,11 +1187,6 @@ body.ui-modern .desktop-titlebar-btn:hover:not(:disabled) {
 
 body.ui-modern .login-right {
   background: linear-gradient(180deg, rgba(255, 255, 255, 0.98) 0%, rgba(248, 250, 252, 0.98) 100%);
-}
-
-body.ui-modern .card,
-body.ui-modern .stat-card {
-  will-change: transform;
 }
 
 

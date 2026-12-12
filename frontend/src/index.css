@@ -318,8 +318,10 @@ h3 { font-size: 1.25rem; }
 }
 .modal-sm { max-width: 440px; }
 .modal-md { max-width: 600px; }
-.modal-lg { max-width: 800px; }
+.modal-lg { max-width: 920px; }
 .modal-xl { max-width: 1100px; }
+.modal .data-table th { padding: 0.65rem 0.75rem; }
+.modal .data-table td { padding: 0.65rem 0.75rem; font-size: 0.8125rem; }
 .modal-header {
   padding: var(--space-6);
   border-bottom: 1px solid var(--border);
@@ -1366,6 +1368,7 @@ h3 { font-size: 1.25rem; }
   
   
   /* Hide background elements when modal is open */
+  body:has(> .modal-overlay) #root,
   body:has(.modal-overlay) .page-header,
   body:has(.modal-overlay) .page-content > *:not(.modal-overlay):not(:has(.modal-overlay)),
   body:has(.modal-overlay) .page-content .card:not(.modal-overlay .card) > *:not(.modal-overlay):not(:has(.modal-overlay)) {
@@ -2786,11 +2789,11 @@ html.is-desktop-app .login-page,
 html.is-desktop-app .onboarding-page {
   min-height: calc(100vh - var(--desktop-bar-height));
 }
-html.is-desktop-app .modal-overlay {
-  padding-top: calc(24px + var(--desktop-bar-height));
+html.is-desktop-app body .modal-overlay {
+  padding-top: calc(20px + var(--desktop-bar-height));
 }
-html.is-desktop-app .modal {
-  max-height: calc(100vh - 48px - var(--desktop-bar-height));
+html.is-desktop-app body .modal {
+  max-height: calc(100vh - 44px - var(--desktop-bar-height));
 }
 .onboarding-page {
   min-height: 100vh;

@@ -3070,7 +3070,16 @@ function StudentsOverview() {
           <div style={{ display: 'flex', flexDirection: 'column', gap: 24 }}>
             {selectedSubject ? (
               <>
-                <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}><button className="btn btn-ghost btn-sm no-print" onClick={() => setSelectedSubject(null)} style={{ alignSelf: 'flex-start', marginBottom: -8 }}>← Back to overview</button><button className="btn btn-secondary btn-sm no-print" onClick={() => window.print()}>🖨️ Print (Browser)</button></div>
+                <div style={{ display: 'flex', justifyContent: 'space-between', width: '100%' }}>
+                  <button className="btn btn-ghost btn-sm no-print" onClick={() => setSelectedSubject(null)} style={{ alignSelf: 'flex-start', marginBottom: -8 }}>← Back to overview</button>
+                  <button
+                    className="btn btn-secondary btn-sm no-print"
+                    onClick={() => (window.desktopAPI?.printPage ? window.desktopAPI.printPage() : window.print())}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  >
+                    <Printer size={14} /> {window.desktopAPI?.isDesktop ? 'Print Report' : 'Print'}
+                  </button>
+                </div>
                 <div style={{ marginBottom: 12 }}>
                   <h3 style={{ fontSize: '1.25rem', fontWeight: 800 }}>{selectedSubject.info.subject}</h3>
                   <p style={{ color: 'var(--text-muted)' }}>{selectedSubject.info.section} • {details.student.name}</p>
@@ -3079,7 +3088,15 @@ function StudentsOverview() {
               </>
             ) : (
               <>
-                <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%', marginBottom: -10 }}><button className="btn btn-secondary btn-sm no-print" onClick={() => window.print()}>🖨️ Print (Browser)</button></div>
+                <div style={{ display: 'flex', justifyContent: 'flex-end', width: '100%', marginBottom: -10 }}>
+                  <button
+                    className="btn btn-secondary btn-sm no-print"
+                    onClick={() => (window.desktopAPI?.printPage ? window.desktopAPI.printPage() : window.print())}
+                    style={{ display: 'inline-flex', alignItems: 'center', gap: 6 }}
+                  >
+                    <Printer size={14} /> {window.desktopAPI?.isDesktop ? 'Print Report' : 'Print'}
+                  </button>
+                </div>
                 <div style={{ display: 'flex', gap: 16, alignItems: 'center' }}>
                   <div style={{ width: 64, height: 64, borderRadius: 16, background: 'var(--grad-main)', color: 'white', display: 'flex', alignItems: 'center', justifyContent: 'center', fontSize: '1.5rem', fontWeight: 700 }}>
                     {details.student.name.split(' ').map(p => p[0]).join('').slice(0, 2)}

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import { GraduationCap, LogOut, Menu, X, RotateCcw, UserCheck } from 'lucide-react';
 import { useAuth } from '../App';
 import { UiInlineSwitcher, UiHeaderButton } from './UiSwitcher';
@@ -239,28 +240,45 @@ export function LoadingSpinner({ size = 'sm' }) {
 }
 
 export function Modal({ open, onClose, title, size = 'md', children, footer }) {
+  const overlayRef = useRef(null);
+
   useEffect(() => {
     if (!open) return;
-    const prevOverflow = document.body.style.overflow;
     document.body.style.overflow = 'hidden';
     const onKeyDown = (e) => {
-      if (e.key === 'Escape') onClose?.();
+      if (e.key !== 'Escape') return;
+      const overlays = document.querySelectorAll('.modal-overlay');
+      const topOverlay = overlays[overlays.length - 1];
+      if (!topOverlay || topOverlay === overlayRef.current) {
+        onClose?.();
+      }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => {
-      document.body.style.overflow = prevOverflow;
       window.removeEventListener('keydown', onKeyDown);
+      if (document.querySelectorAll('.modal-overlay').length === 0) {
+        document.body.style.overflow = '';
+      }
     };
   }, [open, onClose]);
 
   if (!open) return null;
-  return (
-    <div className="modal-overlay" onClick={e => e.target === e.currentTarget && onClose()}>
+  const modalNode = (
+    <div
+      ref={overlayRef}
+      className="modal-overlay"
+      onClick={e => e.target === e.currentTarget && onClose?.()}
+    >
       <div className={`modal modal-${size}`}>
         <div className="modal-drag-handle" />
         <div className="modal-header">
           <h2 className="modal-title">{title}</h2>
-          <button onClick={onClose} className="btn btn-ghost btn-icon btn-sm" aria-label="Close modal">
+          <button
+            type="button"
+            onClick={onClose}
+            className="btn btn-ghost btn-icon btn-sm modal-close no-print"
+            aria-label="Close modal"
+          >
             <X size={16} />
           </button>
         </div>
@@ -269,6 +287,8 @@ export function Modal({ open, onClose, title, size = 'md', children, footer }) {
       </div>
     </div>
   );
+
+  return typeof document !== 'undefined' ? createPortal(modalNode, document.body) : modalNode;
 }
 
 export function ConfirmModal({ open, onClose, onConfirm, title, message, confirmLabel = 'Confirm', variant = 'danger', loading }) {
